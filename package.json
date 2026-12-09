@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "description": "Daybook: plan your day, log what really happened, reflect, and see plan vs actual over time.",
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
