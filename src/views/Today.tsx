@@ -1,0 +1,312 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BlockDialog, type DialogInit } from '../components/BlockDialog';
+import { Info } from '../components/Info';
+import { api } from '../lib/api';
+import {
+  addDays, clipToDay, dateKeyOf, dayWindow, dur, fmtDay, fmtTime, hm, localInstant, minsBetween, sumMins, todayIn, totalByCat, unionMins,
+} from '../lib/time';
+import type { Block, DayBlock, Reflection } from '../lib/types';
+import { useApp, useData, useNow } from '../state';
+
+const PX = 0.9; // pixels per minute in the ledger
+
+export default function Today({ date, setDate }: { date: string; setDate: (d: string) => void }) {
+  const { tz, cats } = useApp();
+  const now = useNow(30000);
+  const isToday = date === todayIn(tz, now);
+  const [ws, we] = useMemo(() => dayWindow(date, tz), [date, tz]);
+  // Fetch from the previous day too, so "copy yesterday's plan" has its data.
+  const yKey = addDays(date, -1);
+  const [yws] = useMemo(() => dayWindow(yKey, tz), [yKey, tz]);
+  const { data: blocks = [] } = useData(() => api.blocks(yws, we), [yws.getTime(), we.getTime()]);
+  const { data: refl } = useData(() => api.reflections(date, date).then((r) => r[0] ?? null), [date]);
+  const [dlg, setDlg] = useState<DialogInit | null>(null);
+
+  const day = useMemo(() => clipToDay(blocks, ws, we), [blocks, ws, we]);
+  const plan = day.filter((b) => b.kind === 'plan'), actual = day.filter((b) => b.kind === 'actual');
+  const yPlan = useMemo(() => clipToDay(blocks.filter((b) => b.kind === 'plan' && dateKeyOf(b.start_at, tz) === yKey), ...dayWindow(yKey, tz)), [blocks, yKey, tz]);
+
+  const lastCat = useRef<string | null>(null);
+  const defCat = () => lastCat.current ?? cats.find((c) => !c.is_protected)?.id ?? cats[0]?.id ?? null;
+  const open = (kind: 'plan' | 'actual', s: number, e: number) =>
+    setDlg({ kind, date, start: hm(s % 1440), end: hm(e % 1440), category_id: defCat(), title: '' });
+  const edit = (b: Block) => setDlg({
+    kind: b.kind, block: b, date: dateKeyOf(b.start_at, tz), start: fmtTime(b.start_at, tz), end: fmtTime(b.end_at, tz), category_id: b.category_id, title: b.title,
+  });
+
+  const nowMin = isToday ? minsBetween(ws, now) : null;
+
+  return (
+    <main className="wrap">
+      <div className="dnav">
+        <h1>{isToday ? `Today, ${fmtDay(date, { day: 'numeric', month: 'short' })}` : fmtDay(date)}</h1>
+        <button aria-label="Previous day" onClick={() => setDate(addDays(date, -1))}>‹</button>
+        {!isToday && <button onClick={() => setDate(todayIn(tz))}>Today</button>}
+        <button aria-label="Next day" onClick={() => setDate(addDays(date, 1))}>›</button>
+      </div>
+      <Tracker />
+      <div className="grid2">
+        <section>
+          <Ledger key={date} date={date} plan={plan} actual={actual} dayLen={minsBetween(ws, we)} nowMin={nowMin}
+            onEmpty={(kind, m) => open(kind, m, Math.min(minsBetween(ws, we), m + 60))} onBlock={edit} />
+          <Tools date={date} plan={plan} yPlan={yPlan} ws={ws} nowMin={nowMin} actual={actual}
+            onAdd={(kind) => {
+              if (kind === 'plan') { const s = Math.ceil((nowMin ?? 540) / 15) * 15; open('plan', s, s + 60); return; }
+              const last = actual.reduce((m, b) => Math.max(m, b.e), (nowMin ?? 600) - 60);
+              const end = nowMin ?? last + 60;
+              open('actual', Math.min(last, end - 15), Math.max(end, last + 15));
+            }} />
+        </section>
+        <aside>
+          <Summary date={date} plan={plan} actual={actual} nowMin={nowMin} dayLen={minsBetween(ws, we)} />
+          <ReflectionCard key={date} date={date} saved={refl ?? null} onPlanTomorrow={() => { setDate(addDays(date, 1)); scrollTo({ top: 0, behavior: 'smooth' }); }} />
+        </aside>
+      </div>
+      {dlg && <BlockDialog init={dlg} onClose={() => { lastCat.current = dlg.category_id; setDlg(null); }} />}
+    </main>
+  );
+}
+
+/* ---------------- timer ---------------- */
+function Tracker() {
+  const { uid, cats, catOf, running, setRunning, bump, toast, fail } = useApp();
+  const [label, setLabel] = useState('');
+  const now = useNow(1000);
+
+  async function start(category_id: string) {
+    try {
+      if (running) await stop(true);
+      const r = { category_id, title: label.trim(), started_at: new Date().toISOString() };
+      setRunning(r);
+      await api.startRunning(uid, r);
+      setLabel('');
+    } catch (e) { fail(e); }
+  }
+  async function stop(quiet = false, discard = false) {
+    const r = running;
+    if (!r) return;
+    setRunning(null);
+    try {
+      await api.clearRunning(uid);
+      if (discard) return;
+      const s = new Date(r.started_at);
+      let e = new Date();
+      if (minsBetween(s, e) > 24 * 60) e = new Date(s.getTime() + 24 * 3600000);
+      if (minsBetween(s, e) < 1) { if (!quiet) toast({ title: 'Under a minute, not logged' }); return; }
+      await api.addBlocks([{ kind: 'actual', category_id: r.category_id, title: r.title, start_at: s.toISOString(), end_at: e.toISOString() }]);
+      bump();
+      if (!quiet) toast({ title: 'Logged', body: `${r.title || catOf(r.category_id).name} · ${dur(minsBetween(s, e))}` });
+    } catch (x) { fail(x); }
+  }
+
+  if (running) {
+    const c = catOf(running.category_id);
+    const secs = Math.max(0, Math.floor((now.getTime() - new Date(running.started_at).getTime()) / 1000));
+    const t = `${Math.floor(secs / 3600)}:${String(Math.floor(secs / 60) % 60).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
+    return (
+      <section className="card trk running" style={{ '--c': c.color } as React.CSSProperties}>
+        <div>
+          <div className="mute sm">Tracking since {new Date(running.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+          <div className="t">{t}</div>
+          <div className="strong">{running.title ? `${c.name}: ${running.title}` : c.name}</div>
+        </div>
+        <div className="stack">
+          <button className="pri" onClick={() => stop()}>Stop &amp; log</button>
+          <button className="ghost" onClick={() => confirm('Discard this timer without logging it?') && stop(true, true)}>Discard</button>
+        </div>
+      </section>
+    );
+  }
+  return (
+    <section className="card trk">
+      <div style={{ gridColumn: '1 / -1' }}>
+        <h2>What are you doing now?<Info text="Tap a category to start a timer; stop it when you switch to something else. The timer keeps running across your devices." /></h2>
+        <input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={120} placeholder="Optional label, e.g. System design mock" style={{ marginTop: 10 }} />
+        <div className="chips">
+          {cats.map((c) => (
+            <button key={c.id} className="chip" style={{ '--c': c.color } as React.CSSProperties} onClick={() => start(c.id)}><i />{c.name}</button>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* ---------------- ledger ---------------- */
+function lanes(bs: DayBlock[]) {
+  const a = [...bs].sort((x, y) => x.s - y.s || y.e - x.e);
+  const out: (DayBlock & { l: number; n: number })[] = [];
+  let g: (DayBlock & { l: number; n: number })[] = [], end = -1;
+  const flush = () => {
+    const ln: number[] = [];
+    for (const b of g) { let i = ln.findIndex((e) => e <= b.s); if (i < 0) { i = ln.length; ln.push(0); } ln[i] = b.e; b.l = i; }
+    for (const b of g) { b.n = ln.length; out.push(b); }
+    g = [];
+  };
+  for (const b of a) { if (g.length && b.s >= end) { flush(); end = -1; } g.push({ ...b, l: 0, n: 1 }); end = Math.max(end, b.e); }
+  if (g.length) flush();
+  return out;
+}
+
+function Ledger({ plan, actual, dayLen, nowMin, onEmpty, onBlock }: {
+  date: string; plan: DayBlock[]; actual: DayBlock[]; dayLen: number; nowMin: number | null;
+  onEmpty: (kind: 'plan' | 'actual', m: number) => void; onBlock: (b: Block) => void;
+}) {
+  const { profile, catOf } = useApp();
+  let lo = profile.day_start_hour * 60;
+  for (const b of [...plan, ...actual]) if (b.s < lo) lo = Math.floor(b.s / 60) * 60;
+  const H = (dayLen - lo) * PX;
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    const first = Math.min(...plan.map((b) => b.s), ...actual.map((b) => b.s), lo + 120);
+    el.scrollTop = Math.max(0, ((nowMin ?? first + 30) - lo - 90) * PX);
+    // only on mount (keyed by date)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const hours = [];
+  for (let h = lo; h <= dayLen; h += 60) hours.push(h);
+
+  const col = (bs: DayBlock[], kind: 'plan' | 'actual') => (
+    <div className="col" style={{ height: H }} onClick={(e) => {
+      if ((e.target as HTMLElement).closest('.blk')) return;
+      const y = e.clientY - e.currentTarget.getBoundingClientRect().top;
+      onEmpty(kind, Math.min(dayLen - 15, Math.floor((lo + y / PX) / 15) * 15));
+    }}>
+      {!bs.length && <div className="hint">{kind === 'plan' ? 'Tap here to plan a block' : 'Tap here to log a block, or use the timer'}</div>}
+      {lanes(bs).map((b) => {
+        const c = catOf(b.category_id), h = Math.max(18, (b.e - b.s) * PX - 2), tiny = h < 34;
+        return (
+          <button key={b.id} className={`blk${tiny ? ' tiny' : ''}${c.is_protected ? ' pr' : ''}`} title={`${b.title || c.name} ${hm(b.s)}–${hm(b.e)}`}
+            style={{ '--c': c.color, top: (b.s - lo) * PX + 1, height: h, left: `calc(${(b.l / b.n) * 100}% + 2px)`, width: `calc(${100 / b.n}% - 4px)` } as React.CSSProperties}
+            onClick={() => onBlock(b)}>
+            {b.title || c.name}
+            <small>{hm(b.s)}–{hm(b.e)}{!tiny && b.title ? ` · ${c.name}` : ''}</small>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <div className="lg">
+      <div className="lg-h"><span /><div><b>Plan</b><span>{dur(sumMins(plan))} planned</span></div><div><b>Actual</b><span>{dur(sumMins(actual))} logged</span></div></div>
+      <div className="lg-b" ref={body}>
+        <div className="lg-g">
+          <div className="hrs" style={{ height: H }}>{hours.map((h) => <span key={h} style={{ top: (h - lo) * PX }}>{hm(h)}</span>)}</div>
+          {col(plan, 'plan')}
+          {col(actual, 'actual')}
+        </div>
+        {nowMin != null && nowMin >= lo && <div className="nowl" style={{ top: (nowMin - lo) * PX + 10 }} />}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- tool buttons ---------------- */
+function Tools({ date, plan, yPlan, onAdd }: {
+  date: string; plan: DayBlock[]; yPlan: DayBlock[]; ws: Date; nowMin: number | null; actual: DayBlock[]; onAdd: (k: 'plan' | 'actual') => void;
+}) {
+  const { tz, profile, saveProfile, bump, toast, fail } = useApp();
+  async function fill(src: { category_id: string | null; title: string; start: string; end: string }[], what: string) {
+    if (!src.length) { toast({ title: what === 'template' ? 'No template yet' : 'Nothing was planned yesterday', body: what === 'template' ? 'Plan a typical day, then tap “Save plan as template”.' : undefined }); return; }
+    if (plan.length && !confirm('This day already has a plan. Add these blocks anyway?')) return;
+    try {
+      await api.addBlocks(src.map((t) => {
+        const s = localInstant(date, t.start, tz);
+        let e = localInstant(date, t.end, tz);
+        if (e <= s) e = localInstant(addDays(date, 1), t.end, tz);
+        return { kind: 'plan' as const, category_id: t.category_id, title: t.title, start_at: s.toISOString(), end_at: e.toISOString() };
+      }));
+      bump(); toast({ title: 'Plan filled', body: `${src.length} blocks from ${what}` });
+    } catch (e) { fail(e); }
+  }
+  const asTemplate = (bs: DayBlock[]) => bs.map((b) => ({ category_id: b.category_id, title: b.title, start: fmtTime(b.start_at, tz), end: fmtTime(b.end_at, tz) }));
+  return (
+    <div className="tools">
+      <button className="pri" onClick={() => onAdd('plan')}>+ Plan a block</button>
+      <button onClick={() => onAdd('actual')}>+ Log what I did</button>
+      <button onClick={() => fill(asTemplate(yPlan), 'yesterday')}>Copy yesterday's plan</button>
+      <button onClick={() => fill(profile.template, 'template')}>Use my template</button>
+      <button className="ghost" onClick={() => {
+        if (!plan.length) { toast({ title: 'Plan is empty', body: 'Add some blocks first.' }); return; }
+        saveProfile({ template: asTemplate(plan) }).then(() => toast({ title: 'Template saved', body: `${plan.length} blocks` }));
+      }}>Save plan as template</button>
+    </div>
+  );
+}
+
+/* ---------------- summary ---------------- */
+function Summary({ date, plan, actual, nowMin, dayLen }: { date: string; plan: DayBlock[]; actual: DayBlock[]; nowMin: number | null; dayLen: number }) {
+  const { profile, cats, catOf } = useApp();
+  const P = totalByCat(plan), A = totalByCat(actual);
+  const ids = [...cats.map((c) => c.id), ...Object.keys({ ...P, ...A }).filter((id) => !cats.some((c) => c.id === id))].filter((id) => P[id] || A[id]);
+  const mx = Math.max(60, ...ids.map((id) => Math.max(P[id] || 0, A[id] || 0)));
+  const tp = sumMins(plan), hit = ids.reduce((n, id) => n + Math.min(P[id] || 0, A[id] || 0), 0);
+  const st = profile.day_start_hour * 60, until = nowMin ?? dayLen;
+  const inSpan = actual.map((b) => ({ s: Math.max(b.s, st), e: Math.min(b.e, until) })).filter((b) => b.e > b.s);
+  const un = Math.max(0, until - st - unionMins(inSpan));
+  return (
+    <section className="card">
+      <h2>{nowMin != null ? 'Today so far' : 'Day summary'}<Info text="Each row shows actual / planned time. The pale bar is planned, the solid bar is actual. “Plan followed” counts only time that matched the plan in the same category." /></h2>
+      <div className="figs">
+        <div><div className="fig-n">{tp ? `${Math.round((hit / tp) * 100)}%` : '–'}</div><div className="fig-l">of plan followed</div></div>
+        <div><div className="fig-n">{dur(sumMins(actual))}</div><div className="fig-l">logged</div></div>
+        <div><div className="fig-n">{dur(un)}</div><div className="fig-l">not accounted for</div></div>
+      </div>
+      {ids.length ? ids.map((id) => {
+        const c = catOf(id === 'none' ? null : id), p = P[id] || 0, a = A[id] || 0, df = a - p;
+        return (
+          <div className="row" key={id} style={{ '--c': c.color } as React.CSSProperties}>
+            <div className="nm"><span className="sw" />{c.name}</div>
+            <div className="v">{dur(a)} / {dur(p)} {p > 0 && <span className={df >= -15 ? 'up' : 'dn'}>{df >= 0 ? '+' : '−'}{dur(Math.abs(df))}</span>}</div>
+            <div className="bars"><div className="bar p"><i style={{ width: `${(p / mx) * 100}%` }} /></div><div className="bar"><i style={{ width: `${(a / mx) * 100}%` }} /></div></div>
+          </div>
+        );
+      }) : <p className="mute">Nothing planned or logged yet for {fmtDay(date, { day: 'numeric', month: 'short' })}.</p>}
+    </section>
+  );
+}
+
+/* ---------------- reflection ---------------- */
+const EMPTY = (day: string): Reflection => ({ day, rating: null, went_well: '', time_leaks: '', change_tomorrow: '' });
+
+function ReflectionCard({ date, saved, onPlanTomorrow }: { date: string; saved: Reflection | null; onPlanTomorrow: () => void }) {
+  const { uid, fail } = useApp();
+  const [r, setR] = useState<Reflection>(saved ?? EMPTY(date));
+  const [state, setState] = useState<'' | 'saving' | 'saved'>('');
+  const dirty = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Take server updates (e.g. from the phone) unless we're mid-edit.
+  useEffect(() => { if (saved && !dirty.current) setR(saved); }, [saved]);
+
+  const persist = (next: Reflection) => {
+    clearTimeout(timer.current);
+    setState('saving');
+    timer.current = setTimeout(async () => {
+      try { await api.saveReflection(uid, next); dirty.current = false; setState('saved'); } catch (e) { fail(e); setState(''); }
+    }, 700);
+  };
+  const change = (patch: Partial<Reflection>) => { dirty.current = true; const next = { ...r, ...patch }; setR(next); persist(next); };
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const fields: [keyof Reflection, string][] = [['went_well', 'What went well'], ['time_leaks', 'Where time leaked / what went wrong'], ['change_tomorrow', "What I'll change tomorrow"]];
+  return (
+    <section className="card" style={{ marginTop: 16 }}>
+      <h2>Evening reflection<Info text="Before sleep: look at Plan vs Actual, then write honestly. It saves as you type." /></h2>
+      <label className="f">How was the day?</label>
+      <div className="segmented">
+        {[1, 2, 3, 4, 5].map((n) => <button type="button" key={n} aria-pressed={r.rating === n} onClick={() => change({ rating: r.rating === n ? null : n })}>{n}</button>)}
+      </div>
+      {fields.map(([k, label]) => (
+        <div key={k}>
+          <label className="f" htmlFor={`r-${k}`}>{label}</label>
+          <textarea id={`r-${k}`} value={String(r[k] ?? '')} onChange={(e) => change({ [k]: e.target.value } as Partial<Reflection>)} />
+        </div>
+      ))}
+      <div className="acts"><span className="mute sm">{state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved' : ''}</span><button className="sp" onClick={onPlanTomorrow}>Plan tomorrow →</button></div>
+    </section>
+  );
+}
