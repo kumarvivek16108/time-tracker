@@ -52,9 +52,11 @@ If Google isn't enabled yet:
 
 ```bash
 cp .env.example .env.local   # then fill in VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY
-npm install
+npm run setup                # installs deps using Node 22.23.5 (works from any Node version)
 npm run dev                  # http://localhost:5173
 ```
+
+The project pins Node 22.23.5 as a dev dependency, so `npm run dev/build/preview` always use it. Plain `npm install` is fine on Node 22.12+; on older Node it stops with an `EBADENGINE` error (use `npm run setup` instead).
 
 `npm run build` type-checks and builds to `dist/`.
 
