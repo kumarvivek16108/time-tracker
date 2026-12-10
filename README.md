@@ -30,7 +30,7 @@ The time zone is set from the browser on first open and can be changed in **Setu
 
 ## 1. Set up the database (existing or new Supabase project)
 
-1. Open your Supabase project → **SQL Editor → New query**, paste `supabase/migrations/0001_init.sql`, and run it. It only creates the `daybook` schema; nothing in `public` or `auth` changes.
+1. Open your Supabase project → **SQL Editor → New query**, paste `supabase/migrations/0001_init.sql`, and run it. It only creates the `daybook` schema; nothing in `public` or `auth` changes. Then run every later file in `supabase/migrations/` in number order (for example `0002_unique_category_names.sql`).
    (With the Supabase CLI instead: `supabase link --project-ref <ref>` then `supabase db push`.)
 2. **Project Settings → Data API → Exposed schemas**: add `daybook` and save. (Without this, the app gets "schema must be one of the following" errors.)
 3. **Project Settings → API**: copy the **Project URL** and the **anon / publishable** key.
@@ -97,6 +97,7 @@ gh repo create time-tracker --public --source . --push   # or create the repo on
 
 ```
 supabase/migrations/0001_init.sql   daybook schema, RLS policies, first-open setup function, realtime
+supabase/migrations/0002_unique_category_names.sql   category names unique per user, ignoring case
 src/lib/time.ts                     time-zone maths (UTC instants ⇄ local days)
 src/lib/api.ts                      all Supabase queries
 src/lib/csv.ts                      CSV / Google Sheets export

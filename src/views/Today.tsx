@@ -206,23 +206,47 @@ function Ledger({ plan, actual, dayLen, nowMin, onEmpty, onBlock }: {
 }
 
 /* ---------------- tool buttons ---------------- */
-function Tools({ date, plan, yPlan, onAdd }: {
+function Tools({ date, plan, yPlan, ws, actual, onAdd }: {
   date: string; plan: DayBlock[]; yPlan: DayBlock[]; ws: Date; nowMin: number | null; actual: DayBlock[]; onAdd: (k: 'plan' | 'actual') => void;
 }) {
   const { tz, profile, saveProfile, bump, toast, fail } = useApp();
+  // Only blocks that start on this day belong to it; last night's sleep (started yesterday) is left alone.
+  const own = (bs: DayBlock[]) => bs.filter((b) => new Date(b.start_at) >= ws);
+  const myPlan = own(plan), myLog = own(actual);
+  const strip = (b: DayBlock) => ({ kind: b.kind, category_id: b.category_id, title: b.title, start_at: b.start_at, end_at: b.end_at });
+
   async function fill(src: { category_id: string | null; title: string; start: string; end: string }[], what: string) {
     if (!src.length) { toast({ title: what === 'template' ? 'No template yet' : 'Nothing was planned yesterday', body: what === 'template' ? 'Plan a typical day, then tap “Save plan as template”.' : undefined }); return; }
-    if (plan.length && !confirm('This day already has a plan. Add these blocks anyway?')) return;
+    const old = myPlan;
+    if (old.length && !confirm(`This day already has ${old.length} planned block${old.length > 1 ? 's' : ''}. Replace them with ${what === 'template' ? 'your template' : "yesterday's plan"}?\n\nYour logged time is not touched.`)) return;
     try {
-      await api.addBlocks(src.map((t) => {
+      const rows = src.map((t) => {
         const s = localInstant(date, t.start, tz);
         let e = localInstant(date, t.end, tz);
         if (e <= s) e = localInstant(addDays(date, 1), t.end, tz);
         return { kind: 'plan' as const, category_id: t.category_id, title: t.title, start_at: s.toISOString(), end_at: e.toISOString() };
-      }));
-      bump(); toast({ title: 'Plan filled', body: `${src.length} blocks from ${what}` });
+      });
+      await api.deleteBlocks(old.map((b) => b.id));
+      const added = await api.addBlocks(rows);
+      bump();
+      toast({
+        title: old.length ? 'Plan replaced' : 'Plan filled', body: `${src.length} blocks from ${what === 'template' ? 'your template' : 'yesterday'}`,
+        actions: [{ label: 'Undo', run: async () => { try { await api.deleteBlocks(added.map((b) => b.id)); await api.addBlocks(old.map(strip)); bump(); } catch (e) { fail(e); } } }],
+      });
     } catch (e) { fail(e); }
   }
+
+  async function clear(kind: 'plan' | 'actual') {
+    const bs = kind === 'plan' ? myPlan : myLog;
+    const what = kind === 'plan' ? 'planned' : 'logged';
+    if (!bs.length || !confirm(`Delete all ${bs.length} ${what} block${bs.length > 1 ? 's' : ''} for ${fmtDay(date, { weekday: 'long', day: 'numeric', month: 'short' })}?`)) return;
+    try {
+      await api.deleteBlocks(bs.map((b) => b.id)); bump();
+      toast({ title: kind === 'plan' ? 'Plan cleared' : 'Log cleared', body: `${bs.length} ${what} block${bs.length > 1 ? 's' : ''} deleted`,
+        actions: [{ label: 'Undo', run: async () => { try { await api.addBlocks(bs.map(strip)); bump(); } catch (e) { fail(e); } } }] });
+    } catch (e) { fail(e); }
+  }
+
   const asTemplate = (bs: DayBlock[]) => bs.map((b) => ({ category_id: b.category_id, title: b.title, start: fmtTime(b.start_at, tz), end: fmtTime(b.end_at, tz) }));
   return (
     <div className="tools">
@@ -231,9 +255,11 @@ function Tools({ date, plan, yPlan, onAdd }: {
       <button onClick={() => fill(asTemplate(yPlan), 'yesterday')}>Copy yesterday's plan</button>
       <button onClick={() => fill(profile.template, 'template')}>Use my template</button>
       <button className="ghost" onClick={() => {
-        if (!plan.length) { toast({ title: 'Plan is empty', body: 'Add some blocks first.' }); return; }
-        saveProfile({ template: asTemplate(plan) }).then(() => toast({ title: 'Template saved', body: `${plan.length} blocks` }));
+        if (!myPlan.length) { toast({ title: 'Plan is empty', body: 'Add some blocks first.' }); return; }
+        saveProfile({ template: asTemplate(myPlan) }).then(() => toast({ title: 'Template saved', body: `${myPlan.length} blocks. “Use my template” on any day will lay them out again.` }));
       }}>Save plan as template</button>
+      {myPlan.length > 0 && <button className="ghost danger" onClick={() => clear('plan')}>Clear plan</button>}
+      {myLog.length > 0 && <button className="ghost danger" onClick={() => clear('actual')}>Clear log</button>}
     </div>
   );
 }

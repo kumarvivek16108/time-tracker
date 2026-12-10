@@ -4,7 +4,10 @@ import type { Block, Category, Profile, Reflection, Running } from './types';
 
 type Res<T> = { data: T | null; error: { message: string } | null };
 const must = <T,>(r: Res<T>): T => {
-  if (r.error) throw new Error(r.error.message);
+  if (r.error) {
+    if (r.error.message.includes('categories_user_name_uq')) throw new Error('A category with this name already exists (names are not case-sensitive).');
+    throw new Error(r.error.message);
+  }
   return r.data as T;
 };
 
@@ -52,6 +55,9 @@ const remoteApi = {
   },
   async deleteBlock(id: string) {
     must(await supabase.from('blocks').delete().eq('id', id));
+  },
+  async deleteBlocks(ids: string[]) {
+    if (ids.length) must(await supabase.from('blocks').delete().in('id', ids));
   },
 
   async reflections(fromDay: string, toDay: string) {

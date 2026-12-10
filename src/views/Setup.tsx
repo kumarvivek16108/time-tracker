@@ -80,36 +80,80 @@ function NotifButton() {
   );
 }
 
+/** Category names compare ignoring case and extra spaces ("Spiritual" = " spiritual "). */
+const nameKey = (n: string) => n.trim().replace(/\s+/g, ' ').toLowerCase();
+const cleanName = (n: string) => n.trim().replace(/\s+/g, ' ');
+
 function Categories() {
-  const { cats, reloadCats, bump, fail } = useApp();
+  const { cats, allCats, reloadCats, bump, fail, toast } = useApp();
+  const [newName, setNewName] = useState('');
+  const [restore, setRestore] = useState<Category | null>(null);
   const update = async (c: Category, patch: Partial<Category>) => { try { await api.updateCategory(c.id, patch); await reloadCats(); bump(); } catch (e) { fail(e); } };
   const move = async (i: number, d: -1 | 1) => {
     const j = i + d; if (j < 0 || j >= cats.length) return;
     try { await Promise.all([api.updateCategory(cats[i].id, { sort_order: cats[j].sort_order || j }), api.updateCategory(cats[j].id, { sort_order: cats[i].sort_order || i })]); await reloadCats(); } catch (e) { fail(e); }
   };
-  const add = async () => {
+  const nextOrder = () => Math.max(0, ...cats.map((c) => c.sort_order)) + 1;
+  const sameName = (name: string, except?: string) => [...allCats.values()].find((c) => c.id !== except && nameKey(c.name) === nameKey(name));
+
+  const add = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    const name = cleanName(newName);
+    if (!name) return;
+    const twin = sameName(name);
+    if (twin && !twin.archived) { toast({ title: `“${twin.name}” already exists`, body: 'Category names must be unique (capital letters don’t count as different).' }); return; }
+    if (twin) { setRestore(twin); return; }
     try {
-      const hue = ['#ff9500', '#007aff', '#34c759', '#af52de', '#ff2d55', '#5ac8fa', '#ffcc00', '#5856d6'][cats.length % 8];
-      await api.addCategory({ name: 'New category', color: hue, sort_order: Math.max(0, ...cats.map((c) => c.sort_order)) + 1 });
-      await reloadCats();
+      const palette = ['#af52de', '#ffcc00', '#5ac8fa', '#00c7be', '#ff9500', '#007aff', '#34c759', '#ff2d55', '#5856d6'];
+      const used = new Set(cats.map((c) => c.color.toLowerCase()));
+      const hue = palette.find((h) => !used.has(h)) ?? palette[cats.length % palette.length];
+      await api.addCategory({ name, color: hue, sort_order: nextOrder() });
+      setNewName(''); await reloadCats();
     } catch (e) { fail(e); }
   };
+  const doRestore = async (c: Category) => {
+    await update(c, { archived: false, sort_order: nextOrder() });
+    setRestore(null); setNewName('');
+    toast({ title: `Restored “${c.name}”`, body: 'Its past time is back together with anything you log from now on.' });
+  };
+  const rename = (c: Category, input: HTMLInputElement) => {
+    const v = cleanName(input.value);
+    if (!v || v === c.name) { input.value = c.name; return; }
+    const twin = sameName(v, c.id);
+    if (twin) {
+      input.value = c.name;
+      toast({ title: `Can’t rename to “${v}”`, body: twin.archived ? `A deleted category is called “${twin.name}”. Add it below to restore it, or choose another name.` : `“${twin.name}” already exists. Category names must be unique.` });
+      return;
+    }
+    update(c, { name: v });
+  };
+
   return (
     <section className="card">
-      <h2>Categories<Info text="Protected categories are your non-negotiables (sādhana, sleep, family). Insights track whether they were kept. Deleting a category hides it but keeps your history." /></h2>
+      <h2>Categories<Info text="Protected categories are your non-negotiables (sādhana, sleep, family). Insights track whether they were kept. Deleting a category hides it but keeps your history; adding the same name again restores it. Names are unique and not case-sensitive." /></h2>
       {cats.map((c, i) => (
         <div className="crow" key={c.id}>
           <input type="color" aria-label={`Colour of ${c.name}`} defaultValue={c.color} onBlur={(e) => e.target.value !== c.color && update(c, { color: e.target.value })} />
-          <input aria-label="Name" defaultValue={c.name} maxLength={40} onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== c.name) update(c, { name: v }); else e.target.value = c.name; }} />
+          <input aria-label="Name" defaultValue={c.name} maxLength={40} onBlur={(e) => rename(c, e.target)} />
           <label><input type="checkbox" checked={c.is_protected} onChange={(e) => update(c, { is_protected: e.target.checked })} />Protected</label>
           <div className="ord">
             <button className="ghost" aria-label={`Move ${c.name} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
             <button className="ghost" aria-label={`Move ${c.name} down`} disabled={i === cats.length - 1} onClick={() => move(i, 1)}>↓</button>
-            <button className="ghost danger" onClick={() => confirm(`Delete “${c.name}”? Past blocks keep it; it disappears from new choices.`) && update(c, { archived: true })}>Delete</button>
+            <button className="ghost danger" onClick={() => confirm(`Delete “${c.name}”? Past blocks keep it; it disappears from new choices. Adding the same name later restores it.`) && update(c, { archived: true })}>Delete</button>
           </div>
         </div>
       ))}
-      <button style={{ marginTop: 8 }} onClick={add}>+ Add category</button>
+      <form className="cadd" onSubmit={add}>
+        <input aria-label="New category name" placeholder="New category name" maxLength={40} value={newName} onChange={(e) => { setNewName(e.target.value); setRestore(null); }} />
+        <button type="submit" disabled={!newName.trim()}>+ Add category</button>
+      </form>
+      {restore && (
+        <div className="restore sm">
+          <span>“{restore.name}” was deleted earlier and still holds its past time. Restore it instead of starting a new one?</span>
+          <button onClick={() => doRestore(restore)}>Restore</button>
+          <button className="ghost" onClick={() => setRestore(null)}>Cancel</button>
+        </div>
+      )}
     </section>
   );
 }

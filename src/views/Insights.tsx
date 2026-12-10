@@ -1,13 +1,17 @@
 import { useMemo, useState } from 'react';
 import { Info } from '../components/Info';
+import { TimeDonut } from '../components/TimeDonut';
 import { api } from '../lib/api';
-import { addDays, clipToDay, dayWindow, dur, fmtDay, sumMins, todayIn, totalByCat } from '../lib/time';
+import { addDays, clipToDay, dayWindow, dur, fmtDay, sumMins, todayIn, totalByCat, unionMins } from '../lib/time';
 import { useApp, useData } from '../state';
 
 export default function Insights() {
   const { tz, cats, catOf } = useApp();
   const [range, setRange] = useState<7 | 30>(7);
   const [off, setOff] = useState(0);
+  // Hover link between the daily bars and the legend: which day and which category.
+  const [hov, setHov] = useState<{ day: string; cat: string | null } | null>(null);
+  const [legHi, setLegHi] = useState<string | null>(null);
   const end = addDays(todayIn(tz), -off * range);
   const keys = useMemo(() => Array.from({ length: range }, (_, i) => addDays(end, i - range + 1)), [end, range]);
   const from = dayWindow(keys[0], tz)[0], to = dayWindow(end, tz)[1];
@@ -38,6 +42,17 @@ export default function Insights() {
   const mx = Math.max(60, ...ids.map((id) => Math.max(P[id] || 0, A[id] || 0)));
   const every = range > 14 ? 5 : 1;
 
+  // Unlogged = hours that have already passed in the period minus the time covered by actual blocks.
+  const nowMs = Date.now();
+  let passed = 0, covered = 0;
+  for (const d of days) {
+    const [ws, we] = dayWindow(d.key, tz);
+    passed += Math.max(0, Math.min(we.getTime(), nowMs) - ws.getTime()) / 60000;
+    covered += unionMins(d.actual);
+  }
+  const unlogged = Math.max(0, passed - covered);
+  const donutItems = ids.filter((id) => A[id]).map((id) => { const c = catOf(id === 'none' ? null : id); return { id, name: c.name, color: c.color, mins: A[id] }; });
+
   const figs: [string, string][] = [
     [tp ? `${Math.round((hit / tp) * 100)}%` : '–', 'of plan followed'],
     [dur(ta / active), 'logged per active day'],
@@ -60,34 +75,51 @@ export default function Insights() {
       <div className="figs cards">{figs.map(([v, l]) => <div className="card" key={l}><div className="fig-n">{v}</div><div className="fig-l">{l}</div></div>)}</div>
 
       <section className="card">
-        <h2>Hours logged each day<Info text="Bars show actual time by category on a 24-hour scale; the dashed line is how much you planned." /></h2>
-        <div className="chart">
-          {days.map((d) => {
-            const a = totalByCat(d.actual), p = sumMins(d.plan);
+        <h2>Hours logged each day<Info text="Bars show actual time by category on a 24-hour scale; the dashed line is the total planned for that day, sleep included. Hover a segment or a legend item to pick out one category." /></h2>
+        <div className={`chart${hov?.cat || legHi ? ' has-hi' : ''}`} onMouseLeave={() => setHov(null)}>
+          {days.map((d, i) => {
+            const a = totalByCat(d.actual), pc = totalByCat(d.plan), p = sumMins(d.plan), hi = hov?.cat ?? legHi;
+            const tip = hov?.day === d.key;
+            const c = tip && hov.cat ? catOf(hov.cat === 'none' ? null : hov.cat) : null;
             return (
-              <div className="c" key={d.key} title={`${fmtDay(d.key, { weekday: 'short', day: 'numeric', month: 'short' })}: ${dur(sumMins(d.actual))} logged, ${dur(p)} planned`}>
-                {Object.keys(a).map((id) => <i key={id} style={{ '--c': catOf(id === 'none' ? null : id).color, height: `${(a[id] / 1440) * 100}%` } as React.CSSProperties} />)}
+              <div className="c" key={d.key} onMouseEnter={() => setHov({ day: d.key, cat: null })}>
+                {Object.keys(a).map((id) => (
+                  <i key={id} className={hi && hi !== id ? 'dim' : undefined} onMouseEnter={() => setHov({ day: d.key, cat: id })} onMouseLeave={() => setHov({ day: d.key, cat: null })}
+                    style={{ '--c': catOf(id === 'none' ? null : id).color, height: `${(a[id] / 1440) * 100}%` } as React.CSSProperties} />
+                ))}
                 {p > 0 && <span className="pl" style={{ bottom: `${(Math.min(p, 1440) / 1440) * 100}%` }} />}
+                {tip && (
+                  <div className={`tip${i < 2 ? ' l' : i > days.length - 3 ? ' r' : ''}`} role="tooltip">
+                    <b>{fmtDay(d.key, { weekday: 'short', day: 'numeric', month: 'short' })}</b>
+                    {c && hov.cat && <div><span className="sw" style={{ '--c': c.color } as React.CSSProperties} /> {c.name}: <b>{dur(a[hov.cat] || 0)}</b>{pc[hov.cat] ? ` of ${dur(pc[hov.cat])} planned` : ' (not planned)'}</div>}
+                    <div className="mute">Whole day: {dur(sumMins(d.actual))} logged, {dur(p)} planned</div>
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
         <div className="xl">{days.map((d, i) => <span key={d.key}>{i % every === 0 || i === range - 1 ? fmtDay(d.key, range > 7 ? { day: 'numeric' } : { weekday: 'short' }) : ''}</span>)}</div>
-        <div className="legend">
-          {ids.filter((id) => A[id]).map((id) => { const c = catOf(id === 'none' ? null : id); return <span key={id}><i className="sw" style={{ '--c': c.color } as React.CSSProperties} />{c.name}</span>; })}
+        <div className={`legend${hov?.cat || legHi ? ' has-hi' : ''}`}>
+          {ids.filter((id) => A[id]).map((id) => { const c = catOf(id === 'none' ? null : id); return <span key={id} className={(hov?.cat ?? legHi) === id ? 'on' : undefined} onMouseEnter={() => setLegHi(id)} onMouseLeave={() => setLegHi(null)}><i className="sw" style={{ '--c': c.color } as React.CSSProperties} />{c.name}</span>; })}
           {!ta && <span className="mute">No time logged in this period yet.</span>}
         </div>
       </section>
 
+      <section className="card">
+        <h2>Where the time went<Info text="Share of all the hours that have passed in this period: logged time by category, plus unlogged time. Smaller categories are grouped as Other in the ring; the list shows every one." /></h2>
+        <TimeDonut items={donutItems} unlogged={unlogged} />
+      </section>
+
       <div className="g3">
         <section className="card">
-          <h2>Planned vs actual by category<Info text="Totals for the period (actual / planned), with the daily average of actual time underneath." /></h2>
+          <h2>Planned vs actual by category<Info text="Totals for the period (actual / planned), then actual as a percentage of planned and the difference. No percentage when nothing was planned. The daily average of actual time is underneath." /></h2>
           {ids.length ? ids.map((id) => {
             const c = catOf(id === 'none' ? null : id), p = P[id] || 0, a = A[id] || 0, df = a - p;
             return (
               <div className="row" key={id} style={{ '--c': c.color } as React.CSSProperties}>
                 <div className="nm"><span className="sw" />{c.name}{c.is_protected && <span className="mute sm"> · protected</span>}</div>
-                <div className="v">{dur(a)} / {dur(p)} {p > 0 && <span className={df >= 0 ? 'up' : 'dn'}>{df >= 0 ? '+' : '−'}{dur(Math.abs(df))}</span>}<br />{dur(a / range)}/day</div>
+                <div className="v">{dur(a)} / {dur(p)}{p > 0 && <> · <b className="pp">{Math.round((a / p) * 100)}%</b> <span className={df >= 0 ? 'up' : 'dn'}>{df >= 0 ? '+' : '−'}{dur(Math.abs(df))}</span></>}<br />{dur(a / range)}/day</div>
                 <div className="bars"><div className="bar p"><i style={{ width: `${(p / mx) * 100}%` }} /></div><div className="bar"><i style={{ width: `${(a / mx) * 100}%` }} /></div></div>
               </div>
             );

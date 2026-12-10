@@ -166,6 +166,7 @@ export const demoApi = {
   },
   async addBlocks(rows: Omit<Block, 'id'>[]) { const out = rows.map((r) => ({ ...r, id: id() })); db().blocks.push(...out); return delay(out); },
   async updateBlock(bid: string, patch: Partial<Omit<Block, 'id'>>) { Object.assign(db().blocks.find((b) => b.id === bid) ?? {}, patch); },
+  async deleteBlocks(ids: string[]) { const d = db(); d.blocks = d.blocks.filter((b) => !ids.includes(b.id)); },
   async deleteBlock(bid: string) { const { blocks } = db(); const i = blocks.findIndex((b) => b.id === bid); if (i >= 0) blocks.splice(i, 1); },
 
   async reflections(fromDay: string, toDay: string) {
