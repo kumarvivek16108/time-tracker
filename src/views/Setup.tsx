@@ -59,7 +59,7 @@ export default function Setup() {
 
         <section className="card">
           <h2>Account</h2>
-          <p className="mute sm">Signed in as {email}. Your data is stored in your Supabase project and only you can read it.</p>
+          <p className="mute sm">Signed in as {email}.</p>
           <button onClick={() => supabase.auth.signOut()}>Sign out</button>
         </section>
       </div>

@@ -14,7 +14,8 @@ export interface DialogInit {
   block?: Block;       // set when editing
 }
 
-export function BlockDialog({ init, onClose }: { init: DialogInit; onClose: () => void }) {
+// onClose receives the saved block's category when the dialog closes after a save (nothing on cancel/delete).
+export function BlockDialog({ init, onClose }: { init: DialogInit; onClose: (savedCategory?: string | null) => void }) {
   const { tz, cats, catOf, bump, toast, fail } = useApp();
   const [f, setF] = useState(init);
   const [busy, setBusy] = useState(false);
@@ -43,13 +44,13 @@ export function BlockDialog({ init, onClose }: { init: DialogInit; onClose: () =
     try {
       if (init.block) await api.updateBlock(init.block.id, row(f.kind));
       else await api.addBlocks([row(f.kind)]);
-      bump(); onClose();
+      bump(); onClose(f.category_id);
     } catch (x) { fail(x); setBusy(false); }
   }
   async function doneAsPlanned() {
     if (err || busy) return;
     setBusy(true);
-    try { await api.addBlocks([row('actual')]); bump(); onClose(); toast({ title: 'Logged as planned', body: f.title || catOf(f.category_id).name }); }
+    try { await api.addBlocks([row('actual')]); bump(); onClose(f.category_id); toast({ title: 'Logged as planned', body: f.title || catOf(f.category_id).name }); }
     catch (x) { fail(x); setBusy(false); }
   }
   async function remove() {
@@ -92,7 +93,7 @@ export function BlockDialog({ init, onClose }: { init: DialogInit; onClose: () =
           <button type="submit" className="pri" disabled={!!err || busy}>Save</button>
           {editing && init.kind === 'plan' && <button type="button" onClick={doneAsPlanned} disabled={!!err || busy}>Done as planned</button>}
           {editing && <button type="button" className="ghost danger" onClick={remove} disabled={busy}>Delete</button>}
-          <button type="button" className="ghost sp" onClick={onClose}>Cancel</button>
+          <button type="button" className="ghost sp" onClick={() => onClose()}>Cancel</button>
         </div>
       </form>
     </div>

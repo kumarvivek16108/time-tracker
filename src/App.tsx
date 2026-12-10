@@ -11,9 +11,13 @@ import Setup from './views/Setup';
 import Today from './views/Today';
 
 type View = 'today' | 'insights' | 'setup';
-const readView = (): View => {
-  const v = location.hash.slice(1);
-  return v === 'insights' || v === 'setup' ? v : 'today';
+// Routes: #today (the current day), #today/YYYY-MM-DD (a specific day), #insights, #setup.
+const isDateKey = (d: string | undefined): d is string =>
+  !!d && /^\d{4}-\d{2}-\d{2}$/.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+const readRoute = (): { view: View; date?: string } => {
+  const [v, d] = location.hash.slice(1).split('/');
+  if (v === 'insights' || v === 'setup') return { view: v };
+  return { view: 'today', date: v === 'today' && isDateKey(d) ? d : undefined };
 };
 
 export default function App() {
@@ -39,14 +43,24 @@ export default function App() {
 
 function Shell() {
   const { tz, saveProfile, cats } = useApp();
-  const [view, setView] = useState<View>(readView);
-  const [date, setDate] = useState(() => todayIn(tz));
+  const [view, setView] = useState<View>(() => readRoute().view);
+  const [date, setDate] = useState(() => readRoute().date ?? todayIn(tz));
   const [dlg, setDlg] = useState<DialogInit | null>(null);
   useEffect(() => {
-    const on = () => setView(readView());
+    const on = () => {
+      const r = readRoute();
+      setView(r.view);
+      if (r.date) setDate(r.date);
+    };
     addEventListener('hashchange', on);
     return () => removeEventListener('hashchange', on);
   }, []);
+  // Keep the viewed day in the URL so a reload (or a bookmark) opens the same day.
+  useEffect(() => {
+    if (view !== 'today') return;
+    const want = date === todayIn(tz) ? '#today' : `#today/${date}`;
+    if (location.hash !== want) history.replaceState(null, '', want);
+  }, [view, date, tz]);
   // Follow midnight: if you were looking at "today", move to the new today.
   useEffect(() => {
     let last = todayIn(tz);

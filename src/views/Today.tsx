@@ -62,7 +62,7 @@ export default function Today({ date, setDate }: { date: string; setDate: (d: st
           <ReflectionCard key={date} date={date} saved={refl ?? null} onPlanTomorrow={() => { setDate(addDays(date, 1)); scrollTo({ top: 0, behavior: 'smooth' }); }} />
         </aside>
       </div>
-      {dlg && <BlockDialog init={dlg} onClose={() => { lastCat.current = dlg.category_id; setDlg(null); }} />}
+      {dlg && <BlockDialog init={dlg} onClose={(saved) => { if (saved !== undefined) lastCat.current = saved; setDlg(null); }} />}
     </main>
   );
 }
