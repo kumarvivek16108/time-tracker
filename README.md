@@ -60,6 +60,8 @@ The project pins Node 22.23.5 as a dev dependency, so `npm run dev/build/preview
 
 `npm run build` type-checks and builds to `dist/`.
 
+**Demo mode:** `npm run demo` opens http://localhost:5174 with about 60 days of generated data held in memory: no sign-in, nothing read from or written to Supabase, and it resets on reload. Use it to work on Insights. It only exists in development builds and is never part of the deployed app.
+
 ## 4. Deploy on Vercel
 
 1. Push this folder to GitHub (below).

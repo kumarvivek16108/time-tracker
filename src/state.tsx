@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { api } from './lib/api';
-import { DB_SCHEMA, supabase } from './lib/supabase';
+import { DB_SCHEMA, isDemo, supabase } from './lib/supabase';
 import { browserTz } from './lib/time';
 import type { Category, Profile, Running } from './lib/types';
 
@@ -83,6 +83,7 @@ export function AppProvider({ session, toast, children }: { session: Session; to
 
   // Realtime: changes from another device (or tab) refresh this one.
   useEffect(() => {
+    if (isDemo) return;
     const ch = supabase.channel(`daybook-${uid}`);
     const filter = `user_id=eq.${uid}`, schema = DB_SCHEMA;
     ch.on('postgres_changes', { event: '*', schema, table: 'blocks', filter }, bump)

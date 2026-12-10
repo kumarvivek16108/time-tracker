@@ -9,6 +9,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "demo": "VITE_DEMO=1 vite --port 5174",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",

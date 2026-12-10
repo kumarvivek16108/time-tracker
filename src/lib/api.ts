@@ -1,4 +1,5 @@
-import { supabase } from './supabase';
+import { demoApi } from './demo';
+import { isDemo, supabase } from './supabase';
 import type { Block, Category, Profile, Reflection, Running } from './types';
 
 type Res<T> = { data: T | null; error: { message: string } | null };
@@ -9,7 +10,7 @@ const must = <T,>(r: Res<T>): T => {
 
 const BLOCK_COLS = 'id,kind,category_id,title,start_at,end_at';
 
-export const api = {
+const remoteApi = {
   /** Creates this user's Daybook settings + starter categories on first open; returns their settings. */
   async ensureSetup(timeZone: string) {
     return must(await supabase.rpc('ensure_setup', { p_time_zone: timeZone }).single()) as Profile;
@@ -75,11 +76,13 @@ export const api = {
   /** Everything this user owns, for the JSON backup. */
   async exportAll(uid: string) {
     const [profile, categories, blocks, reflections] = await Promise.all([
-      api.profile(uid),
-      api.categories(),
+      remoteApi.profile(uid),
+      remoteApi.categories(),
       supabase.from('blocks').select('*').order('start_at').limit(100000).then(must),
       supabase.from('reflections').select('*').order('day').limit(100000).then(must),
     ]);
     return { app: 'daybook', version: 1, exported_at: new Date().toISOString(), settings: profile, categories, blocks, reflections };
   },
 };
+
+export const api: typeof remoteApi = isDemo ? demoApi : remoteApi;

@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { BlockDialog, type DialogInit } from './components/BlockDialog';
 import { Toasts } from './components/Toasts';
-import { isConfigured, supabase } from './lib/supabase';
+import { DEMO_EMAIL } from './lib/demo';
+import { isConfigured, isDemo, supabase } from './lib/supabase';
 import { browserTz, hm, todayIn } from './lib/time';
 import { useReminders } from './reminders';
 import { AppProvider, useApp, useToasts } from './state';
@@ -25,6 +26,7 @@ export default function App() {
   const { toasts, toast, dismiss } = useToasts();
 
   useEffect(() => {
+    if (isDemo) { setSession({ user: { id: 'demo-user', email: DEMO_EMAIL } } as Session); return; }
     if (!isConfigured) { setSession(null); return; }
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
     const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
@@ -79,7 +81,7 @@ function Shell() {
     <>
       <header className="top">
         <div className="wrap">
-          <div className="brand"><img src="/icon.svg" alt="" width={22} height={22} />Daybook</div>
+          <div className="brand"><img src="/icon.svg" alt="" width={22} height={22} />Daybook{isDemo && <span className="demo-pill">Demo data</span>}</div>
           <nav className="tabs">
             {(['today', 'insights', 'setup'] as View[]).map((v) => (
               <a key={v} href={`#${v}`} aria-current={view === v ? 'page' : undefined}>{v[0].toUpperCase() + v.slice(1)}</a>
