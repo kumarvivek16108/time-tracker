@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "demo": "VITE_DEMO=1 vite --port 5174",
+    "demo": "VITE_DEMO=1 vite --mode demo --bypass-lock",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
