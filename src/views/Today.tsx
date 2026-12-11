@@ -19,7 +19,9 @@ export default function Today({ date, setDate }: { date: string; setDate: (d: st
   const yKey = addDays(date, -1);
   const [yws] = useMemo(() => dayWindow(yKey, tz), [yKey, tz]);
   const { data: blocks = [] } = useData(() => api.blocks(yws, we), [yws.getTime(), we.getTime()]);
-  const { data: refl } = useData(() => api.reflections(date, date).then((r) => r[0] ?? null), [date]);
+  const { data: refl, loading: reflLoading } = useData(() => api.reflections(date, date).then((r) => r[0] ?? null), [date]);
+  // While a new day loads, the previous day's reflection is still in `refl`; never hand it to this day's card.
+  const reflForDay = refl && refl.day === date ? refl : null;
   const [dlg, setDlg] = useState<DialogInit | null>(null);
 
   const day = useMemo(() => clipToDay(blocks, ws, we), [blocks, ws, we]);
@@ -59,7 +61,7 @@ export default function Today({ date, setDate }: { date: string; setDate: (d: st
         </section>
         <aside>
           <Summary date={date} plan={plan} actual={actual} nowMin={nowMin} dayLen={minsBetween(ws, we)} />
-          <ReflectionCard key={date} date={date} saved={refl ?? null} onPlanTomorrow={() => { setDate(addDays(date, 1)); scrollTo({ top: 0, behavior: 'smooth' }); }} />
+          <ReflectionCard key={date} date={date} saved={reflForDay} ready={!reflLoading} onPlanTomorrow={() => { setDate(addDays(date, 1)); scrollTo({ top: 0, behavior: 'smooth' }); }} />
         </aside>
       </div>
       {dlg && <BlockDialog init={dlg} onClose={(saved) => { if (saved !== undefined) lastCat.current = saved; setDlg(null); }} />}
@@ -299,29 +301,36 @@ function Summary({ date, plan, actual, nowMin, dayLen }: { date: string; plan: D
 /* ---------------- reflection ---------------- */
 const EMPTY = (day: string): Reflection => ({ day, rating: null, went_well: '', time_leaks: '', change_tomorrow: '' });
 
-function ReflectionCard({ date, saved, onPlanTomorrow }: { date: string; saved: Reflection | null; onPlanTomorrow: () => void }) {
+function ReflectionCard({ date, saved, ready, onPlanTomorrow }: { date: string; saved: Reflection | null; ready: boolean; onPlanTomorrow: () => void }) {
   const { uid, fail } = useApp();
   const [r, setR] = useState<Reflection>(saved ?? EMPTY(date));
   const [state, setState] = useState<'' | 'saving' | 'saved'>('');
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pending = useRef<Reflection | null>(null);
   // Take server updates (e.g. from the phone) unless we're mid-edit.
-  useEffect(() => { if (saved && !dirty.current) setR(saved); }, [saved]);
+  useEffect(() => { if (saved && saved.day === date && !dirty.current) setR(saved); }, [saved, date]);
 
+  const save = async (next: Reflection) => {
+    pending.current = null;
+    try { await api.saveReflection(uid, next); dirty.current = false; setState('saved'); } catch (e) { fail(e); setState(''); }
+  };
   const persist = (next: Reflection) => {
     clearTimeout(timer.current);
     setState('saving');
-    timer.current = setTimeout(async () => {
-      try { await api.saveReflection(uid, next); dirty.current = false; setState('saved'); } catch (e) { fail(e); setState(''); }
-    }, 700);
+    pending.current = next;
+    timer.current = setTimeout(() => save(next), 700);
   };
-  const change = (patch: Partial<Reflection>) => { dirty.current = true; const next = { ...r, ...patch }; setR(next); persist(next); };
-  useEffect(() => () => clearTimeout(timer.current), []);
+  // Every edit is stamped with this card's own date, so it can only ever save to the day on screen.
+  const change = (patch: Partial<Reflection>) => { dirty.current = true; const next = { ...r, ...patch, day: date }; setR(next); persist(next); };
+  // Leaving the day (or the page) mid-typing: save what's pending instead of dropping it.
+  useEffect(() => () => { clearTimeout(timer.current); if (pending.current) api.saveReflection(uid, pending.current).catch(fail); }, [uid, fail]);
 
   const fields: [keyof Reflection, string][] = [['went_well', 'What went well'], ['time_leaks', 'Where time leaked / what went wrong'], ['change_tomorrow', "What I'll change tomorrow"]];
   return (
     <section className="card" style={{ marginTop: 16 }}>
       <h2>Evening reflection<Info text="Before sleep: look at Plan vs Actual, then write honestly. It saves as you type." /></h2>
+      <fieldset disabled={!ready} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <label className="f">How was the day?</label>
       <div className="segmented">
         {[1, 2, 3, 4, 5].map((n) => <button type="button" key={n} aria-pressed={r.rating === n} onClick={() => change({ rating: r.rating === n ? null : n })}>{n}</button>)}
@@ -332,7 +341,8 @@ function ReflectionCard({ date, saved, onPlanTomorrow }: { date: string; saved: 
           <textarea id={`r-${k}`} value={String(r[k] ?? '')} onChange={(e) => change({ [k]: e.target.value } as Partial<Reflection>)} />
         </div>
       ))}
-      <div className="acts"><span className="mute sm">{state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved' : ''}</span><button className="sp" onClick={onPlanTomorrow}>Plan tomorrow →</button></div>
+      </fieldset>
+      <div className="acts"><span className="mute sm">{!ready ? 'Loading…' : state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved' : ''}</span><button className="sp" onClick={onPlanTomorrow}>Plan tomorrow →</button></div>
     </section>
   );
 }
