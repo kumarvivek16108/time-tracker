@@ -111,6 +111,13 @@ h1.pt { font-size: clamp(24px, 3.4vw, 30px); padding: 22px 0 8px; }
 .bar { height: 6px; border-radius: 3px; background: var(--fill); } .bar i { display: block; height: 100%; border-radius: 3px; background: var(--c); }
 .bar.p i { background: color-mix(in srgb, var(--c) 35%, transparent); }
 label.f { display: block; font-size: 13px; font-weight: 500; margin: 12px 0 5px; color: var(--mute); }
+.ta-wrap { position: relative; }
+.ta-wrap textarea { padding-right: 34px; }
+.ta-max { position: absolute; top: 6px; right: 6px; min-height: 0; width: 26px; height: 26px; padding: 0; display: grid; place-items: center; border-radius: 6px; background: transparent; color: var(--mute); }
+.ta-max:hover { background: var(--fill); color: var(--ink); }
+.dialog.big-text { width: min(760px, 100%); display: flex; flex-direction: column; }
+.dialog.big-text h2 { text-align: left; }
+.dialog.big-text textarea { min-height: min(60vh, 520px); resize: vertical; font-size: 16px; }
 .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px; } .acts .sp { margin-left: auto; }
 
 /* insights */

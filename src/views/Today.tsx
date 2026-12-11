@@ -305,15 +305,27 @@ function ReflectionCard({ date, saved, ready, onPlanTomorrow }: { date: string; 
   const { uid, fail } = useApp();
   const [r, setR] = useState<Reflection>(saved ?? EMPTY(date));
   const [state, setState] = useState<'' | 'saving' | 'saved'>('');
+  const [big, setBig] = useState<keyof Reflection | null>(null);
+  // Lock the form only until this day's reflection has loaded once. Later refetches (each save
+  // echoes back through realtime) must never disable it, or the textarea loses focus mid-typing.
+  const [loaded, setLoaded] = useState(ready);
+  useEffect(() => { if (ready) setLoaded(true); }, [ready]);
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const pending = useRef<Reflection | null>(null);
-  // Take server updates (e.g. from the phone) unless we're mid-edit.
-  useEffect(() => { if (saved && saved.day === date && !dirty.current) setR(saved); }, [saved, date]);
+  const box = useRef<HTMLElement>(null);
+  // Take server updates (e.g. from the phone) only when nothing is being edited here.
+  useEffect(() => {
+    const typing = !!box.current?.contains(document.activeElement) || big != null;
+    if (saved && saved.day === date && !dirty.current && !typing) setR(saved);
+  }, [saved, date, big]);
 
   const save = async (next: Reflection) => {
-    pending.current = null;
-    try { await api.saveReflection(uid, next); dirty.current = false; setState('saved'); } catch (e) { fail(e); setState(''); }
+    try {
+      await api.saveReflection(uid, next);
+      // Only "clean" if nothing newer was typed while this save was in flight.
+      if (pending.current === next) { pending.current = null; dirty.current = false; setState('saved'); }
+    } catch (e) { fail(e); setState(''); }
   };
   const persist = (next: Reflection) => {
     clearTimeout(timer.current);
@@ -327,10 +339,12 @@ function ReflectionCard({ date, saved, ready, onPlanTomorrow }: { date: string; 
   useEffect(() => () => { clearTimeout(timer.current); if (pending.current) api.saveReflection(uid, pending.current).catch(fail); }, [uid, fail]);
 
   const fields: [keyof Reflection, string][] = [['went_well', 'What went well'], ['time_leaks', 'Where time leaked / what went wrong'], ['change_tomorrow', "What I'll change tomorrow"]];
+  const status = !loaded ? 'Loading…' : state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved' : '';
+  const bigLabel = fields.find(([k]) => k === big)?.[1] ?? '';
   return (
-    <section className="card" style={{ marginTop: 16 }}>
-      <h2>Evening reflection<Info text="Before sleep: look at Plan vs Actual, then write honestly. It saves as you type." /></h2>
-      <fieldset disabled={!ready} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+    <section className="card" style={{ marginTop: 16 }} ref={box}>
+      <h2>Evening reflection<Info text="Before sleep: look at Plan vs Actual, then write honestly. It saves as you type. Use the expand button in a box's corner for more room." /></h2>
+      <fieldset disabled={!loaded} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <label className="f">How was the day?</label>
       <div className="segmented">
         {[1, 2, 3, 4, 5].map((n) => <button type="button" key={n} aria-pressed={r.rating === n} onClick={() => change({ rating: r.rating === n ? null : n })}>{n}</button>)}
@@ -338,11 +352,41 @@ function ReflectionCard({ date, saved, ready, onPlanTomorrow }: { date: string; 
       {fields.map(([k, label]) => (
         <div key={k}>
           <label className="f" htmlFor={`r-${k}`}>{label}</label>
-          <textarea id={`r-${k}`} value={String(r[k] ?? '')} onChange={(e) => change({ [k]: e.target.value } as Partial<Reflection>)} />
+          <div className="ta-wrap">
+            <textarea id={`r-${k}`} value={String(r[k] ?? '')} onChange={(e) => change({ [k]: e.target.value } as Partial<Reflection>)} />
+            <button type="button" className="ta-max" aria-label={`Expand “${label}”`} title="Expand" onClick={() => setBig(k)}>
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M8.5 1.5h4v4M5.5 12.5h-4v-4M12.5 1.5 8 6M1.5 12.5 6 8" /></svg>
+            </button>
+          </div>
         </div>
       ))}
       </fieldset>
-      <div className="acts"><span className="mute sm">{!ready ? 'Loading…' : state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved' : ''}</span><button className="sp" onClick={onPlanTomorrow}>Plan tomorrow →</button></div>
+      <div className="acts"><span className="mute sm">{status}</span><button className="sp" onClick={onPlanTomorrow}>Plan tomorrow →</button></div>
+      {big && (
+        <BigText label={bigLabel} value={String(r[big] ?? '')} status={status}
+          onChange={(v) => change({ [big]: v } as Partial<Reflection>)}
+          onClose={() => { const k = big; setBig(null); requestAnimationFrame(() => document.getElementById(`r-${k}`)?.focus()); }} />
+      )}
     </section>
+  );
+}
+
+/** A roomy editor for one reflection field. Edits go through the same autosave as the small box. */
+function BigText({ label, value, status, onChange, onClose }: { label: string; value: string; status: string; onChange: (v: string) => void; onClose: () => void }) {
+  const ta = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = ta.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    document.addEventListener('keydown', k);
+    return () => document.removeEventListener('keydown', k);
+  }, [onClose]);
+  return (
+    <div className="overlay" onMouseDown={(x) => x.target === x.currentTarget && onClose()}>
+      <div className="card dialog big-text" role="dialog" aria-modal="true" aria-label={label}>
+        <h2>{label}</h2>
+        <textarea ref={ta} value={value} onChange={(e) => onChange(e.target.value)} />
+        <div className="acts"><span className="mute sm">{status}</span><button className="pri sp" onClick={onClose}>Done</button></div>
+      </div>
+    </div>
   );
 }

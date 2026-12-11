@@ -83,7 +83,8 @@ export function AppProvider({ session, toast, children }: { session: Session; to
 
   // Realtime: changes from another device (or tab) refresh this one.
   useEffect(() => {
-    if (isDemo) return;
+    // Demo mode imitates realtime: every write echoes back as a refresh, like Supabase does.
+    if (isDemo) { const on = () => bump(); addEventListener('daybook:demo-change', on); return () => removeEventListener('daybook:demo-change', on); }
     const ch = supabase.channel(`daybook-${uid}`);
     const filter = `user_id=eq.${uid}`, schema = DB_SCHEMA;
     ch.on('postgres_changes', { event: '*', schema, table: 'blocks', filter }, bump)

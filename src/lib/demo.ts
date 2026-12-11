@@ -65,6 +65,8 @@ const LEAKS = ['Phone / Instagram', 'YouTube rabbit hole', 'News & Twitter', 'Lo
 
 let n = 0;
 const id = () => `demo-${++n}`;
+/** Like a Supabase realtime echo: tell the app something changed, shortly after a write. */
+const echo = () => setTimeout(() => dispatchEvent(new Event('daybook:demo-change')), 150);
 const delay = <T,>(v: T) => new Promise<T>((r) => setTimeout(() => r(structuredClone(v)), 60));
 
 function build() {
@@ -175,7 +177,8 @@ export const demoApi = {
   async saveReflection(_uid: string, r: Reflection) {
     const { reflections } = db();
     const i = reflections.findIndex((x) => x.day === r.day);
-    if (i >= 0) reflections[i] = r; else reflections.push(r);
+    if (i >= 0) reflections[i] = { ...r }; else reflections.push({ ...r });
+    echo();
   },
 
   async running() { return delay(db().running); },
