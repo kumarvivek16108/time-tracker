@@ -4,32 +4,43 @@ import { dur } from '../lib/time';
 export interface DonutItem { id: string; name: string; color: string; mins: number }
 
 const R = 70, W = 22, SIZE = 2 * R + W + 4, C = 2 * Math.PI * R, GAP = 2;
-const MAX_NAMED = 4; // a donut stays readable up to ~6 segments: 4 named + Other + Unlogged
+const MAX_NAMED = 4; // a donut stays readable up to ~6 segments: 4 named + Other + Unlogged (default)
 
-/** Where the time went: logged time by category plus unlogged time, as a share of all the hours in the period. */
-export function TimeDonut({ items, unlogged }: { items: DonutItem[]; unlogged: number }) {
+/**
+ * Where the time went: logged time by category plus unlogged time, as a share of all the hours in the period.
+ * `ahead` (optional) is time that hasn't happened yet, e.g. the rest of today. Hovering a segment shows it in the middle.
+ */
+export function TimeDonut({ items, unlogged, ahead = 0, maxNamed = MAX_NAMED, stacked }: { items: DonutItem[]; unlogged: number; ahead?: number; maxNamed?: number; stacked?: boolean }) {
   const [hi, setHi] = useState<string | null>(null);
   const logged = items.reduce((n, i) => n + i.mins, 0);
-  const total = logged + unlogged;
+  const total = logged + unlogged + ahead;
   if (!total) return <p className="mute">No time in this period yet.</p>;
 
   const sorted = [...items].sort((a, b) => b.mins - a.mins);
-  const fold = sorted.length > MAX_NAMED + 1;
-  const named = fold ? sorted.slice(0, MAX_NAMED) : sorted;
-  const rest = fold ? sorted.slice(MAX_NAMED) : [];
+  const fold = sorted.length > maxNamed + 1;
+  const named = fold ? sorted.slice(0, maxNamed) : sorted;
+  const rest = fold ? sorted.slice(maxNamed) : [];
   const segOf = (id: string) => (rest.some((r) => r.id === id) ? 'other' : id);
   const segs = [
     ...named.map((i) => ({ ...i, fill: i.color })),
     ...(rest.length ? [{ id: 'other', name: `Other (${rest.length})`, mins: rest.reduce((n, i) => n + i.mins, 0), fill: 'var(--donut-other)' }] : []),
     ...(unlogged > 0 ? [{ id: 'unlogged', name: 'Unlogged', mins: unlogged, fill: 'url(#donut-hatch)' }] : []),
+    ...(ahead > 0 ? [{ id: 'ahead', name: 'Still to come', mins: ahead, fill: 'var(--donut-ahead)' }] : []),
   ];
   const pct = (m: number) => `${Math.round((m / total) * 100)}%`;
   let at = 0;
 
-  const rows = [...sorted.map((i) => ({ ...i, seg: segOf(i.id), sw: i.color })), ...(unlogged > 0 ? [{ id: 'unlogged', name: 'Unlogged', mins: unlogged, seg: 'unlogged', sw: '' }] : [])];
+  const rows = [
+    ...sorted.map((i) => ({ ...i, seg: segOf(i.id), sw: i.color })),
+    ...(unlogged > 0 ? [{ id: 'unlogged', name: 'Unlogged', mins: unlogged, seg: 'unlogged', sw: '' }] : []),
+    ...(ahead > 0 ? [{ id: 'ahead', name: 'Still to come', mins: ahead, seg: 'ahead', sw: 'var(--donut-ahead)' }] : []),
+  ];
+  // The middle shows the hovered segment (or list row), else the share logged.
+  const focus = hi ? segs.find((s) => s.id === hi) : null;
+  const short = (t: string) => (t.length > 18 ? `${t.slice(0, 17)}…` : t);
 
   return (
-    <div className={`donut${hi ? ' has-hi' : ''}`}>
+    <div className={`donut${hi ? ' has-hi' : ''}${stacked ? ' stacked' : ''}`}>
       <svg viewBox={`0 0 ${SIZE} ${SIZE}`} width={SIZE} height={SIZE} role="img"
         aria-label={`${pct(logged)} of the time logged. ${segs.map((s) => `${s.name} ${pct(s.mins)}`).join(', ')}.`}>
         <defs>
@@ -51,8 +62,14 @@ export function TimeDonut({ items, unlogged }: { items: DonutItem[]; unlogged: n
             );
           })}
         </g>
-        <text x="50%" y="47%" textAnchor="middle" className="donut-n">{pct(logged)}</text>
-        <text x="50%" y="60%" textAnchor="middle" className="donut-l">logged</text>
+        {focus ? <>
+          <text x="50%" y="40%" textAnchor="middle" className="donut-l">{short(focus.name)}</text>
+          <text x="50%" y="53%" textAnchor="middle" className="donut-n sm">{dur(focus.mins)}</text>
+          <text x="50%" y="64%" textAnchor="middle" className="donut-l">{pct(focus.mins)}</text>
+        </> : <>
+          <text x="50%" y="47%" textAnchor="middle" className="donut-n">{pct(logged)}</text>
+          <text x="50%" y="60%" textAnchor="middle" className="donut-l">logged</text>
+        </>}
       </svg>
       <div className="dl">
         {rows.map((r) => (

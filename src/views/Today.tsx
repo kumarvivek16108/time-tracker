@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BlockDialog, type DialogInit } from '../components/BlockDialog';
 import { Info } from '../components/Info';
+import { TimeDonut } from '../components/TimeDonut';
 import { api } from '../lib/api';
 import {
   addDays, clipToDay, dateKeyOf, dayWindow, dur, fmtDay, fmtTime, hm, localInstant, minsBetween, sumMins, todayIn, totalByCat, unionMins,
@@ -70,12 +71,54 @@ export default function Today({ date, setDate }: { date: string; setDate: (d: st
 }
 
 /* ---------------- timer ---------------- */
+/** How often each category was logged in the last two weeks, recent days counting more. Loaded once per day. */
+function useCategoryUse() {
+  const { tz } = useApp();
+  const today = todayIn(tz, useNow(60000));
+  const [score, setScore] = useState<Record<string, number>>({});
+  useEffect(() => {
+    let live = true;
+    const now = Date.now();
+    api.blocks(dayWindow(addDays(today, -13), tz)[0], new Date(now)).then((bs) => {
+      if (!live) return;
+      const sc: Record<string, number> = {};
+      for (const b of bs) {
+        if (b.kind !== 'actual' || !b.category_id) continue;
+        const daysAgo = (now - new Date(b.end_at).getTime()) / 864e5;
+        sc[b.category_id] = (sc[b.category_id] ?? 0) + 0.5 ** (daysAgo / 7); // a week-old use counts half
+      }
+      setScore(sc);
+    }).catch(() => {}); // ranking is a nicety; the chips still work in default order
+    return () => { live = false; };
+  }, [today, tz]);
+  // A category started here jumps up straight away, without waiting for tomorrow's reload.
+  const used = (id: string) => setScore((sc) => ({ ...sc, [id]: (sc[id] ?? 0) + 1 }));
+  return { score, used };
+}
+
 function Tracker() {
   const { uid, cats, catOf, running, setRunning, bump, toast, fail } = useApp();
   const [label, setLabel] = useState('');
   const now = useNow(1000);
+  const { score, used } = useCategoryUse();
+  const ranked = useMemo(() => [...cats].sort((a, b) => (score[b.id] ?? 0) - (score[a.id] ?? 0)), [cats, score]); // stable: ties keep Setup order
+  const [allCats, setAllCats] = useState(false);
+  const chipsRef = useRef<HTMLDivElement>(null);
+  const [overflows, setOverflows] = useState(false);
+  // Only offer "All" when some chips are hidden.
+  useEffect(() => {
+    const el = chipsRef.current;
+    if (!el) return;
+    // Collapsed: is anything clipped? Expanded: keep the button so it can collapse again.
+    const check = () => setOverflows(allCats || el.scrollHeight > el.clientHeight + 1);
+    check();
+    const ro = new ResizeObserver(check); ro.observe(el);
+    return () => ro.disconnect();
+  }, [allCats, ranked, running]);
 
   async function start(category_id: string) {
+    setAllCats(false);
+    used(category_id);
     try {
       if (running) await stop(true);
       const r = { category_id, title: label.trim(), started_at: new Date().toISOString() };
@@ -122,12 +165,21 @@ function Tracker() {
   return (
     <section className="card trk">
       <div style={{ gridColumn: '1 / -1' }}>
-        <h2>What are you doing now?<Info text="Tap a category to start a timer; stop it when you switch to something else. The timer keeps running across your devices." /></h2>
+        <h2>What are you doing now?<Info text="Tap a category to start a timer; stop it when you switch to something else. The timer keeps running across your devices. Your most used categories (last two weeks) come first; “All” shows the rest." /></h2>
         <input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={120} placeholder="Optional label, e.g. System design mock" style={{ marginTop: 10 }} />
-        <div className="chips">
-          {cats.map((c) => (
-            <button key={c.id} className="chip" style={{ '--c': c.color } as React.CSSProperties} onClick={() => start(c.id)}><i />{c.name}</button>
-          ))}
+        <div className="chips-row">
+          <div ref={chipsRef} id="trk-chips" className={`chips${allCats ? '' : ' one'}`}>
+            {ranked.map((c) => (
+              <button key={c.id} className="chip" style={{ '--c': c.color } as React.CSSProperties} onClick={() => start(c.id)}><i />{c.name}</button>
+            ))}
+          </div>
+          {overflows && (
+            <button className="chip more" aria-expanded={allCats} aria-controls="trk-chips" onClick={() => setAllCats((v) => !v)}
+              title={allCats ? 'Show only your most used categories' : 'Show all categories'}>
+              {allCats ? 'Less' : `All ${cats.length}`}
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ transform: allCats ? 'rotate(180deg)' : undefined }}><path d="m3 4.5 3 3 3-3" /></svg>
+            </button>
+          )}
         </div>
       </div>
     </section>
@@ -223,7 +275,17 @@ function Ledger({ plan, actual, ws, dayLen, nowMin, onEmpty, onBlock }: {
     // Blocks that already overlapped before the drag don't count (old data may overlap).
     const before = new Set(others.filter((o) => o.s < b.e && o.e > b.s).map((o) => o.id));
     let s = b.s, e = b.e;
-    if (mode === 'move') { s = clamp(snapTo(b.s, dm), lo, dayLen - len); e = s + len; }
+    if (mode === 'move') {
+      // Land on the 15-minute grid, or flush against a neighbour's edge (e.g. right after a block ending 20:35),
+      // whichever free spot is nearest the pointer. Neighbour edges only pull within one step.
+      const raw = b.s + dm, hi = dayLen - len;
+      const free = (x: number) => !others.some((o) => !before.has(o.id) && o.s < x + len && o.e > x);
+      const cands = [clamp(snapTo(b.s, dm), lo, hi)];
+      for (const o of others) for (const x of [o.e, o.s - len]) if (x >= lo && x <= hi && Math.abs(x - raw) <= SNAP) cands.push(x);
+      const okC = cands.filter(free);
+      s = okC.length ? okC.reduce((a, x) => (Math.abs(x - raw) < Math.abs(a - raw) ? x : a)) : cands[0];
+      e = s + len;
+    }
     if (mode === 'start') {
       const floor = Math.max(lo, ...others.filter((o) => !before.has(o.id) && o.e <= b.s).map((o) => o.e));
       s = clamp(snapTo(b.s, dm), floor, b.e - Math.min(SNAP, len));
@@ -410,6 +472,8 @@ function Tools({ date, plan, yPlan, ws, actual, onAdd }: {
 /* ---------------- summary ---------------- */
 function Summary({ date, plan, actual, nowMin, dayLen }: { date: string; plan: DayBlock[]; actual: DayBlock[]; nowMin: number | null; dayLen: number }) {
   const { profile, cats, catOf } = useApp();
+  const [pie, setPie] = useState(() => localStorage.getItem('daybook:summaryView') === 'pie');
+  const view = (p: boolean) => { setPie(p); localStorage.setItem('daybook:summaryView', p ? 'pie' : 'bars'); };
   const P = totalByCat(plan), A = totalByCat(actual);
   const ids = [...cats.map((c) => c.id), ...Object.keys({ ...P, ...A }).filter((id) => !cats.some((c) => c.id === id))].filter((id) => P[id] || A[id]);
   const mx = Math.max(60, ...ids.map((id) => Math.max(P[id] || 0, A[id] || 0)));
@@ -417,15 +481,30 @@ function Summary({ date, plan, actual, nowMin, dayLen }: { date: string; plan: D
   const st = profile.day_start_hour * 60, until = nowMin ?? dayLen;
   const inSpan = actual.map((b) => ({ s: Math.max(b.s, st), e: Math.min(b.e, until) })).filter((b) => b.e > b.s);
   const un = Math.max(0, until - st - unionMins(inSpan));
+  // Pie: the whole day (24h). Unlogged = time already passed with nothing logged; the rest of today is "still to come".
+  const passedLogged = unionMins(actual.map((b) => ({ s: b.s, e: Math.min(b.e, until) })).filter((b) => b.e > b.s));
+  const pieItems = ids.filter((id) => A[id]).map((id) => { const c = catOf(id === 'none' ? null : id); return { id, name: c.name, color: c.color, mins: A[id] }; });
   return (
     <section className="card">
-      <h2>{nowMin != null ? 'Today so far' : 'Day summary'}<Info text="Each row shows actual / planned time. The pale bar is planned, the solid bar is actual. “Plan followed” counts only time that matched the plan in the same category." /></h2>
+      <div className="sum-h">
+        <h2>{nowMin != null ? 'Today so far' : 'Day summary'}<Info text={pie
+          ? 'The whole day as a ring: logged time by category, time that has passed with nothing logged, and (today) the hours still to come. Hover a slice or a row for its hours.'
+          : 'Each row shows actual / planned time. The pale bar is planned, the solid bar is actual. “Plan followed” counts only time that matched the plan in the same category.'} /></h2>
+        <div className="segmented sum-v" role="group" aria-label="Summary view">
+          <button type="button" aria-pressed={!pie} onClick={() => view(false)} title="Bars: actual vs planned">
+            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="currentColor"><rect x="1" y="2" width="12" height="2.2" rx="1.1" /><rect x="1" y="6" width="8" height="2.2" rx="1.1" /><rect x="1" y="10" width="10" height="2.2" rx="1.1" /></svg>Bars
+          </button>
+          <button type="button" aria-pressed={pie} onClick={() => view(true)} title="Pie: the whole day">
+            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" strokeWidth="2.6" strokeDasharray="20 12" /></svg>Pie
+          </button>
+        </div>
+      </div>
       <div className="figs">
         <div><div className="fig-n">{tp ? `${Math.round((hit / tp) * 100)}%` : '–'}</div><div className="fig-l">of plan followed</div></div>
         <div><div className="fig-n">{dur(sumMins(actual))}</div><div className="fig-l">logged</div></div>
         <div><div className="fig-n">{dur(un)}</div><div className="fig-l">not accounted for</div></div>
       </div>
-      {ids.length ? ids.map((id) => {
+      {pie ? <TimeDonut items={pieItems} unlogged={Math.max(0, until - passedLogged)} ahead={Math.max(0, dayLen - until)} maxNamed={7} stacked /> : ids.length ? ids.map((id) => {
         const c = catOf(id === 'none' ? null : id), p = P[id] || 0, a = A[id] || 0, df = a - p;
         return (
           <div className="row" key={id} style={{ '--c': c.color } as React.CSSProperties}>

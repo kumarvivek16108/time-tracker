@@ -229,3 +229,23 @@ input[type=checkbox] { width: 16px; height: 16px; min-height: 16px; accent-color
 .tk-x:hover { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); filter: none; }
 .tk-in { min-height: 26px; padding: 1px 6px; font-size: 14px; width: auto; max-width: 60vw; border-radius: 6px; }
 @media (pointer: coarse) { .tk-st { min-height: 36px; width: 36px; } .tk-x { min-height: 32px; width: 32px; } }
+
+/* tracker: one line of most-used categories, the rest behind "All" */
+.chips-row { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; }
+.chips-row .chips { flex: 1; margin-top: 0; }
+.chips.one { max-height: 36px; overflow: hidden; }
+.chip.more { flex: none; gap: 5px; color: var(--acc); background: transparent; box-shadow: inset 0 0 0 .5px var(--line); }
+@media (pointer: coarse) { .chips.one { max-height: 44px; } }
+@media (max-width: 600px) { .chips.one { max-height: 80px; } }
+@media (max-width: 600px) and (pointer: coarse) { .chips.one { max-height: 96px; } }
+
+/* day summary: bars / pie switch */
+.sum-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sum-h h2 { margin-right: auto; }
+.sum-v { flex: none; }
+.sum-v button { display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; font-size: 13px; min-height: 28px; }
+.donut.stacked { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 14px; }
+.donut.stacked .dl { width: 100%; }
+.donut-n.sm { font-size: 20px; }
+.donut text { pointer-events: none; }
+:root { --donut-ahead: light-dark(#e5e5ea, #3a3a3c); }
