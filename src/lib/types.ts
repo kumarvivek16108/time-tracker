@@ -50,6 +50,15 @@ export interface Running {
   started_at: string;
 }
 
+export type TaskStatus = 'todo' | 'doing' | 'done';
+
+export interface Task {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  created_at: string;
+}
+
 /** A block clipped to one local day, in minutes from that day's midnight. */
 export interface DayBlock extends Block {
   s: number;

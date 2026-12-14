@@ -3,7 +3,7 @@
  * An in-memory stand-in for `api` with ~60 days of generated, realistic data, so Insights can be
  * designed and tested without touching Supabase. Nothing is saved; a reload regenerates the same data.
  */
-import type { Block, Category, Profile, Reflection, Running, TemplateBlock } from './types';
+import type { Block, Category, Profile, Reflection, Running, Task, TemplateBlock } from './types';
 import { addDays, browserTz, localInstant, todayIn } from './time';
 
 const DAYS = 60;
@@ -141,7 +141,12 @@ function build() {
     template: weekday().map(([category_id, title, start, end]): TemplateBlock => ({ category_id, title, start, end })),
   };
 
-  return { tz, categories, blocks, reflections, profile, running: null as Running | null };
+  const tasks: Task[] = ([
+    ['Revise LRU cache design', 'doing'], ['Book dentist appointment', 'todo'], ['Call bank about card', 'todo'],
+    ['Finish graphs problem set', 'todo'], ['Buy gift for kid', 'todo'], ['Update resume', 'done'],
+  ] as const).map(([title, status], i) => ({ id: id(), title, status, created_at: new Date(now - (10 - i) * 3600000).toISOString() }));
+
+  return { tz, categories, blocks, reflections, tasks, profile, running: null as Running | null };
 }
 let store: ReturnType<typeof build> | null = null;
 /** Generated on first use, so production bundles can drop this module entirely. */
@@ -185,8 +190,16 @@ export const demoApi = {
   async startRunning(_uid: string, r: Running) { db().running = r; },
   async clearRunning(_uid: string) { db().running = null; },
 
+  async tasks() { return delay(db().tasks); },
+  async addTasks(rows: Pick<Task, 'title' | 'status'>[]) {
+    const out = rows.map((r) => ({ ...r, id: id(), created_at: new Date().toISOString() }));
+    db().tasks.push(...out); echo(); return delay(out);
+  },
+  async updateTask(tid: string, patch: Partial<Pick<Task, 'title' | 'status'>>) { Object.assign(db().tasks.find((t) => t.id === tid) ?? {}, patch); echo(); },
+  async deleteTasks(ids: string[]) { const d = db(); d.tasks = d.tasks.filter((t) => !ids.includes(t.id)); echo(); },
+
   async exportAll(_uid: string) {
-    const { profile, categories, blocks, reflections } = db();
-    return delay({ app: 'daybook', version: 1, exported_at: new Date().toISOString(), settings: profile as Profile | null, categories, blocks, reflections });
+    const { profile, categories, blocks, reflections, tasks } = db();
+    return delay({ app: 'daybook', version: 1, exported_at: new Date().toISOString(), settings: profile as Profile | null, categories, blocks, reflections, tasks: tasks as unknown[] });
   },
 };

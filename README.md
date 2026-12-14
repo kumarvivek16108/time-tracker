@@ -84,9 +84,12 @@ gh repo create time-tracker --public --source . --push   # or create the repo on
 ## Using it
 
 - **Today**: two columns, Plan and Actual. Tap an empty spot to add a block, tap a block to edit it, or use **Done as planned** to log a planned block as it happened. Blocks may cross midnight (sleep 22:30–05:30 is one block).
+  - Drag a block to move it (same length), or drag its top/bottom edge to change start/end. Times snap to 15-minute steps; a block can't be dropped onto another block in the same column. On a phone, press and hold a block first.
+  - The eye button next to **Plan** hides the plan column (remembered on that device).
 - **Timer**: tap a category to start; **Stop & log** saves an Actual block. The running timer syncs across devices.
 - **Reminders** (while the app is open in a tab): a planned block starting, time not logged for a while, and the evening reflection. Turn on system notifications in **Setup** to get them when the tab is in the background.
 - **Evening reflection**: day rating plus what went well, where time leaked, and what to change tomorrow. Saves as you type.
+- **Tasks**: a running list of things to do, to look at when planning the day. Type and press Enter (or paste several lines); click a task's circle to move it To do → In progress → Done; double-click to edit; × to delete.
 - **Insights**: week or 30 days; plan followed %, hours per day by category, non-negotiables kept, and all reflections.
 - **Export** (Setup): pick a date range, then:
   - *Download time log (CSV)*: one row per block per day (blocks crossing midnight are split), with columns `Date, Weekday, Type, Category, Protected, Title, Start, End, Minutes, Hours, Start (UTC), End (UTC), Time zone`
@@ -98,12 +101,14 @@ gh repo create time-tracker --public --source . --push   # or create the repo on
 ```
 supabase/migrations/0001_init.sql   daybook schema, RLS policies, first-open setup function, realtime
 supabase/migrations/0002_unique_category_names.sql   category names unique per user, ignoring case
+supabase/migrations/0003_tasks.sql  tasks list
 src/lib/time.ts                     time-zone maths (UTC instants ⇄ local days)
 src/lib/api.ts                      all Supabase queries
 src/lib/csv.ts                      CSV / Google Sheets export
 src/state.tsx                       session, settings, categories, realtime refresh
 src/reminders.ts                    in-app reminders and notifications
 src/views/Today.tsx                 timer, ledger, summary, reflection
+src/views/Tasks.tsx                 tasks list
 src/views/Insights.tsx              weekly / monthly analysis
 src/views/Setup.tsx                 categories, time zone, reminders, exports
 ```

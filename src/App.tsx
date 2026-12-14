@@ -9,15 +9,16 @@ import { useReminders } from './reminders';
 import { AppProvider, useApp, useToasts } from './state';
 import Insights from './views/Insights';
 import Setup from './views/Setup';
+import Tasks from './views/Tasks';
 import Today from './views/Today';
 
-type View = 'today' | 'insights' | 'setup';
-// Routes: #today (the current day), #today/YYYY-MM-DD (a specific day), #insights, #setup.
+type View = 'today' | 'tasks' | 'insights' | 'setup';
+// Routes: #today (the current day), #today/YYYY-MM-DD (a specific day), #tasks, #insights, #setup.
 const isDateKey = (d: string | undefined): d is string =>
   !!d && /^\d{4}-\d{2}-\d{2}$/.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
 const readRoute = (): { view: View; date?: string } => {
   const [v, d] = location.hash.slice(1).split('/');
-  if (v === 'insights' || v === 'setup') return { view: v };
+  if (v === 'tasks' || v === 'insights' || v === 'setup') return { view: v };
   return { view: 'today', date: v === 'today' && isDateKey(d) ? d : undefined };
 };
 
@@ -83,7 +84,7 @@ function Shell() {
         <div className="wrap">
           <div className="brand"><img src="/icon.svg" alt="" width={22} height={22} />Daybook{isDemo && <span className="demo-pill">Demo data</span>}</div>
           <nav className="tabs">
-            {(['today', 'insights', 'setup'] as View[]).map((v) => (
+            {(['today', 'tasks', 'insights', 'setup'] as View[]).map((v) => (
               <a key={v} href={`#${v}`} aria-current={view === v ? 'page' : undefined}>{v[0].toUpperCase() + v.slice(1)}</a>
             ))}
           </nav>
@@ -96,6 +97,7 @@ function Shell() {
         </div>
       )}
       {view === 'today' && <Today date={date} setDate={setDate} />}
+      {view === 'tasks' && <Tasks />}
       {view === 'insights' && <Insights />}
       {view === 'setup' && <Setup />}
       {dlg && <BlockDialog init={dlg} onClose={() => setDlg(null)} />}

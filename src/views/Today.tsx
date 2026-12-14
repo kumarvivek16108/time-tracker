@@ -49,7 +49,7 @@ export default function Today({ date, setDate }: { date: string; setDate: (d: st
       <Tracker />
       <div className="grid2">
         <section>
-          <Ledger key={date} date={date} plan={plan} actual={actual} dayLen={minsBetween(ws, we)} nowMin={nowMin}
+          <Ledger key={date} date={date} plan={plan} actual={actual} ws={ws} dayLen={minsBetween(ws, we)} nowMin={nowMin}
             onEmpty={(kind, m) => open(kind, m, Math.min(minsBetween(ws, we), m + 60))} onBlock={edit} />
           <Tools date={date} plan={plan} yPlan={yPlan} ws={ws} nowMin={nowMin} actual={actual}
             onAdd={(kind) => {
@@ -150,13 +150,35 @@ function lanes(bs: DayBlock[]) {
   return out;
 }
 
-function Ledger({ plan, actual, dayLen, nowMin, onEmpty, onBlock }: {
-  date: string; plan: DayBlock[]; actual: DayBlock[]; dayLen: number; nowMin: number | null;
+const SNAP = 15; // minutes; drags and resizes land on :00, :15, :30, :45
+const snapTo = (from: number, delta: number) => (Math.abs(delta) < SNAP / 2 ? from : Math.round((from + delta) / SNAP) * SNAP);
+const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+
+type DragMode = 'move' | 'start' | 'end';
+interface Drag {
+  b: DayBlock; mode: DragMode; pid: number; y0: number;
+  live: boolean;          // false until the pointer really moves (mouse) or a long-press (touch)
+  s: number; e: number;   // proposed start/end, minutes from midnight
+  ok: boolean;            // false if it would overlap another block in the same column
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+const Eye = ({ off }: { off?: boolean }) => (
+  <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z" /><circle cx="8" cy="8" r="2" />
+    {off && <path d="M2.5 13.5 13.5 2.5" />}
+  </svg>
+);
+
+function Ledger({ plan, actual, ws, dayLen, nowMin, onEmpty, onBlock }: {
+  date: string; plan: DayBlock[]; actual: DayBlock[]; ws: Date; dayLen: number; nowMin: number | null;
   onEmpty: (kind: 'plan' | 'actual', m: number) => void; onBlock: (b: Block) => void;
 }) {
-  const { profile, catOf } = useApp();
+  const { profile, catOf, bump, toast, fail } = useApp();
+  const [showPlan, setShowPlan] = useState(() => localStorage.getItem('daybook:hidePlan') !== '1');
+  const togglePlan = () => setShowPlan((v) => { localStorage.setItem('daybook:hidePlan', v ? '1' : '0'); return !v; });
   let lo = profile.day_start_hour * 60;
-  for (const b of [...plan, ...actual]) if (b.s < lo) lo = Math.floor(b.s / 60) * 60;
+  for (const b of [...(showPlan ? plan : []), ...actual]) if (b.s < lo) lo = Math.floor(b.s / 60) * 60;
   const H = (dayLen - lo) * PX;
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -167,6 +189,110 @@ function Ledger({ plan, actual, dayLen, nowMin, onEmpty, onBlock }: {
     // only on mount (keyed by date)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /* ----- drag to move / resize ----- */
+  const [drag, setDragState] = useState<Drag | null>(null);
+  const dr = useRef<Drag | null>(null);
+  const setDrag = (d: Drag | null) => { dr.current = d; setDragState(d); };
+  const justDragged = useRef(false);
+  // Where a dropped block was moved to, shown until the refetched data catches up (no jump back).
+  const [moved, setMoved] = useState<Record<string, { s: number; e: number; start_at: number; end_at: number }>>({});
+  useEffect(() => {
+    setMoved((m) => {
+      const ids = Object.keys(m);
+      if (!ids.length) return m;
+      const all = [...plan, ...actual];
+      const keep = ids.filter((id) => { const b = all.find((x) => x.id === id); return b && (+new Date(b.start_at) !== m[id].start_at || +new Date(b.end_at) !== m[id].end_at); });
+      return keep.length === ids.length ? m : Object.fromEntries(keep.map((id) => [id, m[id]]));
+    });
+  }, [plan, actual]);
+  // While a touch drag is live, stop the page from scrolling under the finger.
+  useEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    const stop = (e: TouchEvent) => { if (dr.current?.live) e.preventDefault(); };
+    el.addEventListener('touchmove', stop, { passive: false });
+    return () => el.removeEventListener('touchmove', stop);
+  }, []);
+
+  const wsT = ws.getTime(), weT = wsT + dayLen * 60000;
+  /** Proposed position for a pointer offset of dy pixels, kept clear of neighbours where possible. */
+  function propose(d: Drag, dy: number) {
+    const { b, mode } = d, dm = dy / PX, len = b.e - b.s;
+    const others = (b.kind === 'plan' ? plan : actual).filter((o) => o.id !== b.id);
+    // Blocks that already overlapped before the drag don't count (old data may overlap).
+    const before = new Set(others.filter((o) => o.s < b.e && o.e > b.s).map((o) => o.id));
+    let s = b.s, e = b.e;
+    if (mode === 'move') { s = clamp(snapTo(b.s, dm), lo, dayLen - len); e = s + len; }
+    if (mode === 'start') {
+      const floor = Math.max(lo, ...others.filter((o) => !before.has(o.id) && o.e <= b.s).map((o) => o.e));
+      s = clamp(snapTo(b.s, dm), floor, b.e - Math.min(SNAP, len));
+    }
+    if (mode === 'end') {
+      const ceil = Math.min(dayLen, ...others.filter((o) => !before.has(o.id) && o.s >= b.e).map((o) => o.s));
+      e = clamp(snapTo(b.e, dm), b.s + Math.min(SNAP, len), ceil);
+    }
+    const ok = !others.some((o) => !before.has(o.id) && o.s < e && o.e > s);
+    return { s, e, ok };
+  }
+
+  function onDown(ev: React.PointerEvent<HTMLButtonElement>, b: DayBlock) {
+    if (ev.button !== 0 || dr.current) return;
+    justDragged.current = false;
+    const edge = (ev.target as HTMLElement).closest<HTMLElement>('.rh')?.dataset.edge as 'start' | 'end' | undefined;
+    // A block that runs in from yesterday or on into tomorrow can only be resized at its visible edge.
+    if (!edge && (+new Date(b.start_at) < wsT || +new Date(b.end_at) > weT)) return;
+    const d: Drag = { b, mode: edge ?? 'move', pid: ev.pointerId, y0: ev.clientY, live: false, s: b.s, e: b.e, ok: true };
+    if (ev.pointerType === 'mouse') ev.preventDefault(); // no text selection while dragging
+    else d.timer = setTimeout(() => { // touch/pen: long-press to pick up, so a normal swipe still scrolls
+      const cur = dr.current;
+      if (cur && cur.pid === d.pid) { navigator.vibrate?.(8); setDrag({ ...cur, live: true }); }
+    }, 350);
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+    setDrag(d);
+  }
+  function onMove(ev: React.PointerEvent) {
+    const d = dr.current;
+    if (!d || ev.pointerId !== d.pid) return;
+    const dy = ev.clientY - d.y0;
+    if (!d.live) {
+      if (Math.abs(dy) < (ev.pointerType === 'mouse' ? 4 : 10)) return;
+      if (ev.pointerType !== 'mouse') { clearTimeout(d.timer); setDrag(null); return; } // it's a scroll
+    }
+    const p = propose(d, dy);
+    if (d.live && p.s === d.s && p.e === d.e && p.ok === d.ok) return;
+    setDrag({ ...d, live: true, ...p });
+  }
+  async function onUp(ev: React.PointerEvent) {
+    const d = dr.current;
+    if (!d || ev.pointerId !== d.pid) return;
+    clearTimeout(d.timer);
+    setDrag(null);
+    if (!d.live) return; // a plain click: opens the editor as before
+    justDragged.current = true;
+    const { b } = d;
+    if (!d.ok) { toast({ title: "Blocks can't overlap", body: 'Drop it in a free slot.' }); return; }
+    if (d.s === b.s && d.e === b.e) return;
+    const os = +new Date(b.start_at), oe = +new Date(b.end_at);
+    const ns = d.mode === 'move' ? os + (d.s - b.s) * 60000 : d.mode === 'start' ? wsT + d.s * 60000 : os;
+    const ne = d.mode === 'move' ? oe + (d.s - b.s) * 60000 : d.mode === 'end' ? wsT + d.e * 60000 : oe;
+    setMoved((m) => ({ ...m, [b.id]: { s: d.s, e: d.e, start_at: ns, end_at: ne } }));
+    try {
+      await api.updateBlock(b.id, { start_at: new Date(ns).toISOString(), end_at: new Date(ne).toISOString() });
+      bump();
+      toast({
+        title: d.mode === 'move' ? 'Block moved' : 'Block resized', body: `${b.title || catOf(b.category_id).name} · ${hm(d.s)}–${hm(d.e)}`,
+        actions: [{ label: 'Undo', run: () => { api.updateBlock(b.id, { start_at: b.start_at, end_at: b.end_at }).then(bump).catch(fail); } }],
+      });
+    } catch (x) {
+      setMoved((m) => { const { [b.id]: _, ...rest } = m; return rest; });
+      fail(x);
+    }
+  }
+  function onCancel(ev: React.PointerEvent) {
+    const d = dr.current;
+    if (d && ev.pointerId === d.pid) { clearTimeout(d.timer); setDrag(null); }
+  }
 
   const hours = [];
   for (let h = lo; h <= dayLen; h += 60) hours.push(h);
@@ -179,26 +305,41 @@ function Ledger({ plan, actual, dayLen, nowMin, onEmpty, onBlock }: {
     }}>
       {!bs.length && <div className="hint">{kind === 'plan' ? 'Tap here to plan a block' : 'Tap here to log a block, or use the timer'}</div>}
       {lanes(bs).map((b) => {
-        const c = catOf(b.category_id), h = Math.max(18, (b.e - b.s) * PX - 2), tiny = h < 34;
+        const live = drag?.live && drag.b.id === b.id ? drag : null;
+        const { s, e } = live ?? moved[b.id] ?? b;
+        const c = catOf(b.category_id), h = Math.max(18, (e - s) * PX - 2), tiny = h < 34;
+        const inYesterday = +new Date(b.start_at) < wsT, intoTomorrow = +new Date(b.end_at) > weT;
         return (
-          <button key={b.id} className={`blk${tiny ? ' tiny' : ''}${c.is_protected ? ' pr' : ''}`} title={`${b.title || c.name} ${hm(b.s)}–${hm(b.e)}`}
-            style={{ '--c': c.color, top: (b.s - lo) * PX + 1, height: h, left: `calc(${(b.l / b.n) * 100}% + 2px)`, width: `calc(${100 / b.n}% - 4px)` } as React.CSSProperties}
-            onClick={() => onBlock(b)}>
+          <button key={b.id} className={`blk${tiny ? ' tiny' : ''}${c.is_protected ? ' pr' : ''}${live ? ' drag' : ''}${live && !live.ok ? ' bad' : ''}${inYesterday || intoTomorrow ? ' fixed' : ''}`}
+            title={`${b.title || c.name} ${hm(s)}–${hm(e)}\nDrag to move, drag the top or bottom edge to resize, click to edit`}
+            style={{ '--c': c.color, top: (s - lo) * PX + 1, height: h, left: `calc(${(b.l / b.n) * 100}% + 2px)`, width: `calc(${100 / b.n}% - 4px)` } as React.CSSProperties}
+            onPointerDown={(ev) => onDown(ev, b)} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onCancel}
+            onClick={() => { if (justDragged.current) { justDragged.current = false; return; } onBlock(b); }}>
+            {!inYesterday && <span className="rh t" data-edge="start" />}
             {b.title || c.name}
-            <small>{hm(b.s)}–{hm(b.e)}{!tiny && b.title ? ` · ${c.name}` : ''}</small>
+            <small>{hm(s)}–{hm(e)}{live && !live.ok ? ' · overlaps' : !tiny && b.title ? ` · ${c.name}` : ''}</small>
+            {!intoTomorrow && <span className="rh b" data-edge="end" />}
           </button>
         );
       })}
     </div>
   );
 
+  const eyeBtn = (
+    <button className="eye" onClick={togglePlan} aria-pressed={!showPlan} aria-label={showPlan ? 'Hide planned blocks' : 'Show planned blocks'} title={showPlan ? 'Hide plan' : 'Show plan'}>
+      <Eye off={!showPlan} />{!showPlan && <span>Show plan</span>}
+    </button>
+  );
   return (
-    <div className="lg">
-      <div className="lg-h"><span /><div><b>Plan</b><span>{dur(sumMins(plan))} planned</span></div><div><b>Actual</b><span>{dur(sumMins(actual))} logged</span></div></div>
+    <div className={`lg${showPlan ? '' : ' np'}`}>
+      <div className="lg-h"><span />
+        {showPlan && <div><div className="lg-t"><b>Plan</b>{eyeBtn}</div><span>{dur(sumMins(plan))} planned</span></div>}
+        <div><div className="lg-t"><b>Actual</b>{!showPlan && eyeBtn}</div><span>{dur(sumMins(actual))} logged</span></div>
+      </div>
       <div className="lg-b" ref={body}>
         <div className="lg-g">
           <div className="hrs" style={{ height: H }}>{hours.map((h) => <span key={h} style={{ top: (h - lo) * PX }}>{hm(h)}</span>)}</div>
-          {col(plan, 'plan')}
+          {showPlan && col(plan, 'plan')}
           {col(actual, 'actual')}
         </div>
         {nowMin != null && nowMin >= lo && <div className="nowl" style={{ top: (nowMin - lo) * PX + 10 }} />}

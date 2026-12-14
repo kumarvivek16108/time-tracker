@@ -93,10 +93,14 @@ export function AppProvider({ session, toast, children }: { session: Session; to
       .on('postgres_changes', { event: '*', schema, table: 'running_timers', filter }, () => api.running().then(setRunning).catch(() => {}))
       .on('postgres_changes', { event: 'UPDATE', schema, table: 'settings', filter: `id=eq.${uid}` }, (p) => setProfile(p.new as Profile))
       .subscribe();
+    // Tasks on their own channel: until migration 0003 runs the table doesn't exist, and that must not break the channel above.
+    const tch = supabase.channel(`daybook-tasks-${uid}`)
+      .on('postgres_changes', { event: '*', schema, table: 'tasks', filter }, bump)
+      .subscribe();
     // Coming back to the tab after sleep: refetch in case realtime missed something.
     const onVis = () => { if (!document.hidden) { bump(); api.running().then(setRunning).catch(() => {}); } };
     document.addEventListener('visibilitychange', onVis);
-    return () => { supabase.removeChannel(ch); document.removeEventListener('visibilitychange', onVis); };
+    return () => { supabase.removeChannel(ch); supabase.removeChannel(tch); document.removeEventListener('visibilitychange', onVis); };
   }, [uid, bump, reloadCats]);
 
   const saveProfile = useCallback(async (patch: Partial<Profile>) => {

@@ -1,6 +1,6 @@
 import { demoApi } from './demo';
 import { isDemo, supabase } from './supabase';
-import type { Block, Category, Profile, Reflection, Running } from './types';
+import type { Block, Category, Profile, Reflection, Running, Task } from './types';
 
 type Res<T> = { data: T | null; error: { message: string } | null };
 const must = <T,>(r: Res<T>): T => {
@@ -12,6 +12,7 @@ const must = <T,>(r: Res<T>): T => {
 };
 
 const BLOCK_COLS = 'id,kind,category_id,title,start_at,end_at';
+const TASK_COLS = 'id,title,status,created_at';
 
 const remoteApi = {
   /** Creates this user's Daybook settings + starter categories on first open; returns their settings. */
@@ -79,15 +80,30 @@ const remoteApi = {
     must(await supabase.from('running_timers').delete().eq('user_id', uid));
   },
 
+  async tasks() {
+    return must(await supabase.from('tasks').select(TASK_COLS).order('created_at').limit(5000)) as Task[];
+  },
+  async addTasks(rows: Pick<Task, 'title' | 'status'>[]) {
+    return must(await supabase.from('tasks').insert(rows).select(TASK_COLS)) as Task[];
+  },
+  async updateTask(id: string, patch: Partial<Pick<Task, 'title' | 'status'>>) {
+    must(await supabase.from('tasks').update(patch).eq('id', id));
+  },
+  async deleteTasks(ids: string[]) {
+    if (ids.length) must(await supabase.from('tasks').delete().in('id', ids));
+  },
+
   /** Everything this user owns, for the JSON backup. */
   async exportAll(uid: string) {
-    const [profile, categories, blocks, reflections] = await Promise.all([
+    const [profile, categories, blocks, reflections, tasks] = await Promise.all([
       remoteApi.profile(uid),
       remoteApi.categories(),
       supabase.from('blocks').select('*').order('start_at').limit(100000).then(must),
       supabase.from('reflections').select('*').order('day').limit(100000).then(must),
+      // Before migration 0003 there is no tasks table; the backup still works without it.
+      Promise.resolve(supabase.from('tasks').select('*').order('created_at').limit(100000)).then(must).catch(() => [] as unknown[]),
     ]);
-    return { app: 'daybook', version: 1, exported_at: new Date().toISOString(), settings: profile, categories, blocks, reflections };
+    return { app: 'daybook', version: 1, exported_at: new Date().toISOString(), settings: profile, categories, blocks, reflections, tasks };
   },
 };
 
